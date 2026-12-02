@@ -1,0 +1,648 @@
+{
+  "catalog_size": 175,
+  "eval_cases": {
+    "total": 40,
+    "positive": 28,
+    "negative": 12
+  },
+  "ranking": {
+    "simple_bm25": {
+      "positive_queries": 28,
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "recall_at_5": 1.0,
+      "mrr_at_5": 1.0,
+      "group_recall_at_3": 0.9464,
+      "median_ms": 0.104,
+      "p95_ms": 0.158,
+      "by_slice": {
+        "multi": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 0.8125
+        },
+        "paraphrase": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 1.0
+        },
+        "single": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 1.0
+        }
+      }
+    },
+    "simple_tfidf": {
+      "positive_queries": 28,
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "recall_at_5": 1.0,
+      "mrr_at_5": 1.0,
+      "group_recall_at_3": 0.9821,
+      "median_ms": 0.357,
+      "p95_ms": 0.463,
+      "by_slice": {
+        "multi": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 0.9375
+        },
+        "paraphrase": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 1.0
+        },
+        "single": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 1.0
+        }
+      }
+    },
+    "sqlite_fts5": {
+      "positive_queries": 28,
+      "recall_at_1": 0.9643,
+      "recall_at_3": 0.9643,
+      "recall_at_5": 1.0,
+      "mrr_at_5": 0.9732,
+      "group_recall_at_3": 0.9107,
+      "median_ms": 0.389,
+      "p95_ms": 0.561,
+      "by_slice": {
+        "multi": {
+          "r1": 0.875,
+          "r3": 0.875,
+          "mrr": 0.9062,
+          "grp_cov3": 0.6875
+        },
+        "paraphrase": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 1.0
+        },
+        "single": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 1.0
+        }
+      }
+    },
+    "osm_hybrid_search": {
+      "positive_queries": 28,
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "recall_at_5": 1.0,
+      "mrr_at_5": 1.0,
+      "group_recall_at_3": 0.9643,
+      "median_ms": 6.928,
+      "p95_ms": 18.524,
+      "by_slice": {
+        "multi": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 0.875
+        },
+        "paraphrase": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 1.0
+        },
+        "single": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 1.0
+        }
+      }
+    }
+  },
+  "selection": {
+    "simple_bm25_thresh18": {
+      "positive_precision": 0.6667,
+      "positive_group_recall": 0.9167,
+      "positive_f1": 0.7719,
+      "avg_selected_pos": 2.36,
+      "irrelevant_selected_pos": 22,
+      "redundant_selected_pos": 5,
+      "avg_loaded_tokens_pos": 6123.4,
+      "negative_abstention_accuracy": 0.6667,
+      "negative_false_positive_rate": 0.3333,
+      "negative_spurious_skills_total": 6,
+      "avg_spurious_loaded_tokens_neg": 785.9
+    },
+    "simple_tfidf_thresh022": {
+      "positive_precision": 0.9615,
+      "positive_group_recall": 0.6667,
+      "positive_f1": 0.7874,
+      "avg_selected_pos": 0.93,
+      "irrelevant_selected_pos": 1,
+      "redundant_selected_pos": 1,
+      "avg_loaded_tokens_pos": 1940.8,
+      "negative_abstention_accuracy": 1.0,
+      "negative_false_positive_rate": 0.0,
+      "negative_spurious_skills_total": 0,
+      "avg_spurious_loaded_tokens_neg": 0.0
+    },
+    "osm_discover_and_load": {
+      "positive_precision": 0.6182,
+      "positive_group_recall": 0.7778,
+      "positive_f1": 0.6889,
+      "avg_selected_pos": 1.96,
+      "irrelevant_selected_pos": 21,
+      "redundant_selected_pos": 2,
+      "avg_loaded_tokens_pos": 2418.9,
+      "negative_abstention_accuracy": 0.0,
+      "negative_false_positive_rate": 1.0,
+      "negative_spurious_skills_total": 26,
+      "avg_spurious_loaded_tokens_neg": 2009.9
+    }
+  },
+  "osm_details": {
+    "positive": [
+      {
+        "case_id": "s01-durable-objects",
+        "slice": "single",
+        "selected": [
+          "cloudflare-skills:durable-objects",
+          "cloudflare-skills:workers-profiling"
+        ],
+        "irrelevant": [
+          "cloudflare-skills:workers-profiling"
+        ],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 8204
+      },
+      {
+        "case_id": "s02-stripe-connect",
+        "slice": "single",
+        "selected": [
+          "stripe-ai-skills:stripe-best-practices"
+        ],
+        "irrelevant": [],
+        "groups_covered": "0/1",
+        "redundant": 0,
+        "loaded_chars": 12000
+      },
+      {
+        "case_id": "s03-postgres-perf",
+        "slice": "single",
+        "selected": [
+          "supabase-skills:supabase-postgres-best-practices"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 5901
+      },
+      {
+        "case_id": "s04-trl-posttrain",
+        "slice": "single",
+        "selected": [
+          "huggingface-skills:trl-training",
+          "huggingface-skills:huggingface-trackio"
+        ],
+        "irrelevant": [
+          "huggingface-skills:huggingface-trackio"
+        ],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 9397
+      },
+      {
+        "case_id": "s05-playwright-auto",
+        "slice": "single",
+        "selected": [
+          "openai-curated-skills:playwright",
+          "getsentry-skills:pr-screenshots"
+        ],
+        "irrelevant": [
+          "getsentry-skills:pr-screenshots"
+        ],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 11125
+      },
+      {
+        "case_id": "s06-pdf-forms",
+        "slice": "single",
+        "selected": [
+          "anthropics-skills:pdf",
+          "openai-curated-skills:pdf"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 1,
+        "loaded_chars": 12000
+      },
+      {
+        "case_id": "s07-gh-fix-ci",
+        "slice": "single",
+        "selected": [
+          "openai-curated-skills:gh-fix-ci",
+          "openclaw-bundled:python-debugpy",
+          "cloudflare-skills:workers-development"
+        ],
+        "irrelevant": [
+          "openclaw-bundled:python-debugpy",
+          "cloudflare-skills:workers-development"
+        ],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 9925
+      },
+      {
+        "case_id": "s08-nextjs-cloudflare",
+        "slice": "single",
+        "selected": [
+          "cloudflare-skills:nextjs-on-cloudflare",
+          "cloudflare-skills:sandbox-migrate-to-next"
+        ],
+        "irrelevant": [
+          "cloudflare-skills:sandbox-migrate-to-next"
+        ],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 8898
+      },
+      {
+        "case_id": "s09-cf-zero-trust",
+        "slice": "single",
+        "selected": [
+          "supabase-skills:supabase-postgres-best-practices",
+          "getsentry-skills:document-api-endpoint"
+        ],
+        "irrelevant": [
+          "supabase-skills:supabase-postgres-best-practices",
+          "getsentry-skills:document-api-endpoint"
+        ],
+        "groups_covered": "0/1",
+        "redundant": 0,
+        "loaded_chars": 9130
+      },
+      {
+        "case_id": "s10-hf-zerogpu",
+        "slice": "single",
+        "selected": [
+          "huggingface-skills:huggingface-gradio"
+        ],
+        "irrelevant": [],
+        "groups_covered": "0/1",
+        "redundant": 0,
+        "loaded_chars": 5685
+      },
+      {
+        "case_id": "s11-python-debugpy",
+        "slice": "single",
+        "selected": [
+          "openclaw-bundled:python-debugpy",
+          "openclaw-bundled:node-inspect-debugger",
+          "getsentry-skills:typing-exclusion-worker"
+        ],
+        "irrelevant": [
+          "openclaw-bundled:node-inspect-debugger",
+          "getsentry-skills:typing-exclusion-worker"
+        ],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 9424
+      },
+      {
+        "case_id": "s12-linear-issues",
+        "slice": "single",
+        "selected": [
+          "openai-curated-skills:linear",
+          "getsentry-skills:create-branch",
+          "openclaw-bundled:create-blobster"
+        ],
+        "irrelevant": [
+          "getsentry-skills:create-branch",
+          "openclaw-bundled:create-blobster"
+        ],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 11593
+      },
+      {
+        "case_id": "s13-vercel-deploy",
+        "slice": "single",
+        "selected": [
+          "openai-curated-skills:vercel-deploy",
+          "openai-curated-skills:aspnet-core"
+        ],
+        "irrelevant": [
+          "openai-curated-skills:aspnet-core"
+        ],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 12000
+      },
+      {
+        "case_id": "s14-mcp-builder",
+        "slice": "single",
+        "selected": [
+          "anthropics-skills:mcp-builder"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 12000
+      },
+      {
+        "case_id": "m01-brand-and-comms",
+        "slice": "multi",
+        "selected": [
+          "anthropics-skills:brand-guidelines",
+          "anthropics-skills:internal-comms",
+          "getsentry-skills:brand-guidelines"
+        ],
+        "irrelevant": [
+          "getsentry-skills:brand-guidelines"
+        ],
+        "groups_covered": "2/2",
+        "redundant": 0,
+        "loaded_chars": 11020
+      },
+      {
+        "case_id": "m02-frontend-and-webapp-test",
+        "slice": "multi",
+        "selected": [
+          "anthropics-skills:webapp-testing",
+          "obra-superpowers:requesting-code-review",
+          "openai-curated-skills:playwright"
+        ],
+        "irrelevant": [
+          "obra-superpowers:requesting-code-review"
+        ],
+        "groups_covered": "1/2",
+        "redundant": 1,
+        "loaded_chars": 11956
+      },
+      {
+        "case_id": "m03-workers-and-wrangler",
+        "slice": "multi",
+        "selected": [
+          "cloudflare-skills:workers-best-practices",
+          "cloudflare-skills:workers-development",
+          "openai-curated-skills:vercel-deploy"
+        ],
+        "irrelevant": [
+          "openai-curated-skills:vercel-deploy"
+        ],
+        "groups_covered": "1/2",
+        "redundant": 0,
+        "loaded_chars": 9542
+      },
+      {
+        "case_id": "m04-threat-model-and-sec",
+        "slice": "multi",
+        "selected": [
+          "openai-curated-skills:security-threat-model",
+          "cloudflare-skills:workers-best-practices"
+        ],
+        "irrelevant": [
+          "cloudflare-skills:workers-best-practices"
+        ],
+        "groups_covered": "1/2",
+        "redundant": 0,
+        "loaded_chars": 12000
+      },
+      {
+        "case_id": "m05-plan-and-tdd",
+        "slice": "multi",
+        "selected": [
+          "obra-superpowers:writing-plans"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/2",
+        "redundant": 0,
+        "loaded_chars": 10317
+      },
+      {
+        "case_id": "m06-stripe-and-metronome",
+        "slice": "multi",
+        "selected": [
+          "stripe-ai-skills:stripe-best-practices"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/2",
+        "redundant": 0,
+        "loaded_chars": 12000
+      },
+      {
+        "case_id": "m07-gradio-and-hfmem",
+        "slice": "multi",
+        "selected": [
+          "huggingface-skills:huggingface-gradio",
+          "huggingface-skills:hf-mem"
+        ],
+        "irrelevant": [],
+        "groups_covered": "2/2",
+        "redundant": 0,
+        "loaded_chars": 7586
+      },
+      {
+        "case_id": "m08-codereview-and-pr",
+        "slice": "multi",
+        "selected": [
+          "getsentry-skills:pr-writer",
+          "getsentry-skills:code-review",
+          "getsentry-skills:find-bugs"
+        ],
+        "irrelevant": [],
+        "groups_covered": "2/2",
+        "redundant": 0,
+        "loaded_chars": 9597
+      },
+      {
+        "case_id": "p01-audio-diarization",
+        "slice": "paraphrase",
+        "selected": [
+          "openai-curated-skills:transcribe",
+          "openai-curated-skills:speech"
+        ],
+        "irrelevant": [
+          "openai-curated-skills:speech"
+        ],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 9736
+      },
+      {
+        "case_id": "p02-secret-leak-audit",
+        "slice": "paraphrase",
+        "selected": [
+          "getsentry-skills:secret-serialization"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 10424
+      },
+      {
+        "case_id": "p03-core-web-vitals",
+        "slice": "paraphrase",
+        "selected": [
+          "cloudflare-skills:web-perf",
+          "openclaw-bundled:openai-whisper"
+        ],
+        "irrelevant": [
+          "openclaw-bundled:openai-whisper"
+        ],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 6911
+      },
+      {
+        "case_id": "p04-vram-estimate",
+        "slice": "paraphrase",
+        "selected": [
+          "huggingface-skills:hf-mem",
+          "huggingface-skills:huggingface-papers"
+        ],
+        "irrelevant": [
+          "huggingface-skills:huggingface-papers"
+        ],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 7901
+      },
+      {
+        "case_id": "p05-git-worktree",
+        "slice": "paraphrase",
+        "selected": [
+          "obra-superpowers:using-git-worktrees",
+          "obra-superpowers:requesting-code-review"
+        ],
+        "irrelevant": [
+          "obra-superpowers:requesting-code-review"
+        ],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 8970
+      },
+      {
+        "case_id": "p06-arch-diagram",
+        "slice": "paraphrase",
+        "selected": [
+          "openclaw-bundled:diagram-maker"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 5678
+      }
+    ],
+    "negative": [
+      {
+        "case_id": "n01-quadratic-math",
+        "selected": [
+          "getsentry-skills:gh-review-requests",
+          "getsentry-skills:sred-project-organizer"
+        ],
+        "loaded_chars": 8483
+      },
+      {
+        "case_id": "n02-linked-list",
+        "selected": [
+          "openai-curated-skills:security-ownership-map"
+        ],
+        "loaded_chars": 8732
+      },
+      {
+        "case_id": "n03-iso-week",
+        "selected": [
+          "openclaw-bundled:apple-reminders",
+          "openclaw-bundled:gh-issues"
+        ],
+        "loaded_chars": 9037
+      },
+      {
+        "case_id": "n04-tcp-udp",
+        "selected": [
+          "openclaw-bundled:visualize",
+          "openclaw-bundled:sag"
+        ],
+        "loaded_chars": 8350
+      },
+      {
+        "case_id": "n05-haiku",
+        "selected": [
+          "openclaw-bundled:weather"
+        ],
+        "loaded_chars": 2903
+      },
+      {
+        "case_id": "n06-compound-interest",
+        "selected": [
+          "anthropics-skills:slack-gif-creator",
+          "anthropics-skills:brand-guidelines"
+        ],
+        "loaded_chars": 8235
+      },
+      {
+        "case_id": "n07-rust-lru",
+        "selected": [
+          "openai-curated-skills:define-goal",
+          "openai-curated-skills:gh-fix-ci",
+          "huggingface-skills:hf-mem"
+        ],
+        "loaded_chars": 9552
+      },
+      {
+        "case_id": "n08-go-ini",
+        "selected": [
+          "openai-curated-skills:aspnet-core",
+          "openclaw-bundled:obsidian"
+        ],
+        "loaded_chars": 10523
+      },
+      {
+        "case_id": "n09-cpp-vector",
+        "selected": [
+          "supabase-skills:supabase-postgres-best-practices",
+          "cloudflare-skills:workers-best-practices",
+          "openclaw-bundled:sag"
+        ],
+        "loaded_chars": 9579
+      },
+      {
+        "case_id": "n10-mortgage-csv",
+        "selected": [
+          "openai-curated-skills:security-ownership-map",
+          "openclaw-bundled:eightctl",
+          "openclaw-bundled:songsee"
+        ],
+        "loaded_chars": 6357
+      },
+      {
+        "case_id": "n11-csv-quotes",
+        "selected": [
+          "openclaw-bundled:songsee",
+          "getsentry-skills:gh-review-requests",
+          "supabase-skills:supabase-postgres-best-practices"
+        ],
+        "loaded_chars": 7025
+      },
+      {
+        "case_id": "n12-quicksort-mergesort",
+        "selected": [
+          "openclaw-bundled:spike",
+          "huggingface-skills:huggingface-best"
+        ],
+        "loaded_chars": 7700
+      }
+    ]
+  }
+}

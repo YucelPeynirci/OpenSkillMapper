@@ -1,0 +1,288 @@
+{
+  "schema": "openskillmapper.ab_benchmark/v1",
+  "round_label": "haiku-r2-launch",
+  "timestamp_utc": "2026-12-01T20:18:43.217738+00:00",
+  "task_id": "launch-pack-brand-comms-v1",
+  "task_title": "Branded Launch Pack (Brand Guidelines + 3P Comms + SVG Architecture)",
+  "config": {
+    "model": "claude-haiku-5-5",
+    "provider": "anthropic",
+    "reasoning": "medium",
+    "toolsets": "file",
+    "max_turns": 14,
+    "run_budget_seconds": 180,
+    "timeout_seconds": 210
+  },
+  "arms": {
+    "A_control": {
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": 0,
+        "wall_clock_seconds": 86.357,
+        "stream_duration_ms": 84962,
+        "requested_model": "claude-haiku-5-5",
+        "observed_model": "claude-haiku-5-5",
+        "requested_provider": "anthropic",
+        "observed_provider": "anthropic",
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 8,
+        "fallback_active": false,
+        "model_verified": true,
+        "api_calls": 8,
+        "tool_calls": 15,
+        "tool_sequence": [
+          "read_file",
+          "read_file",
+          "search_files",
+          "search_files",
+          "search_files",
+          "search_files",
+          "search_files",
+          "read_file",
+          "search_files",
+          "read_file",
+          "write_file",
+          "write_file",
+          "write_file",
+          "search_files",
+          "read_file"
+        ],
+        "tokens": {
+          "uncached_input": 18,
+          "cache_read": 85189,
+          "cache_write": 28122,
+          "total_input": 113329,
+          "output": 9088,
+          "reasoning": 1463,
+          "total": 122417
+        },
+        "estimated_cost_usd": 0.00891294,
+        "stderr_tail": "Session: local-0fdebe611ff4be6b4dcce6d1d54215415dab9bd0d927512d6432d931b034235c\n\nsession_id: local-0fdebe611ff4be6b4dcce6d1d54215415dab9bd0d927512d6432d931b034235c"
+      },
+      "mcp_overhead": {
+        "enabled": false,
+        "spawn_ms": 0.0,
+        "rpc_count": 0,
+        "tool_call_count": 0,
+        "error_count": 0,
+        "total_rpc_latency_ms": 0.0,
+        "total_req_bytes": 0,
+        "total_resp_bytes": 0,
+        "loaded_skill_ids": [],
+        "calls": []
+      },
+      "evaluation": {
+        "task_id": "launch-pack-brand-comms-v1",
+        "task_completed": true,
+        "passed_all": false,
+        "passed_checks": 4,
+        "total_checks": 7,
+        "quality_score": 50.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "files_exist",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "md=443, svg=3391, html=7147"
+          },
+          {
+            "name": "metrics_accuracy",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "md_missing=[], html_missing=[]"
+          },
+          {
+            "name": "3p_format_and_brevity",
+            "weight": 20.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "header=False, secs=[], words=65"
+          },
+          {
+            "name": "svg_architecture_valid",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "viewbox=True, missing_stages=[], connectors=True"
+          },
+          {
+            "name": "brand_guidelines_colors",
+            "weight": 20.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "#141413=True, #faf9f5=True, #d97757=True, blue_or_green=False"
+          },
+          {
+            "name": "brand_guidelines_typography_self_contained",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "poppins=False, lora=False, external_cdn=False"
+          },
+          {
+            "name": "browser_render_launch_brief",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "novagrid=True, diagram_present=True"
+          }
+        ]
+      }
+    },
+    "B_openskillmapper_mcp": {
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": 0,
+        "wall_clock_seconds": 54.605,
+        "stream_duration_ms": 53252,
+        "requested_model": "claude-haiku-5-5",
+        "observed_model": "claude-haiku-5-5",
+        "requested_provider": "anthropic",
+        "observed_provider": "anthropic",
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 6,
+        "fallback_active": false,
+        "model_verified": true,
+        "api_calls": 7,
+        "tool_calls": 12,
+        "tool_sequence": [
+          "read_file",
+          "read_file",
+          "search_files",
+          "search_files",
+          "search_files",
+          "search_files",
+          "read_file",
+          "search_files",
+          "write_file",
+          "write_file",
+          "write_file",
+          "tool_call"
+        ],
+        "tokens": {
+          "uncached_input": 16,
+          "cache_read": 63900,
+          "cache_write": 18037,
+          "total_input": 81953,
+          "output": 8746,
+          "reasoning": 1266,
+          "total": 90699
+        },
+        "estimated_cost_usd": 0.0072682250000000006,
+        "stderr_tail": "Session: local-ed254490a3912bacfae734904960e7fc9a32967a48088d7ace99ed32dee85067\n\nsession_id: local-ed254490a3912bacfae734904960e7fc9a32967a48088d7ace99ed32dee85067"
+      },
+      "mcp_overhead": {
+        "enabled": true,
+        "spawn_ms": 0.598,
+        "rpc_count": 2,
+        "tool_call_count": 0,
+        "error_count": 0,
+        "total_rpc_latency_ms": 216.663,
+        "total_req_bytes": 258,
+        "total_resp_bytes": 3788,
+        "loaded_skill_ids": [],
+        "calls": [
+          {
+            "method": "initialize",
+            "tool": null,
+            "args_summary": {},
+            "returned_skill_ids": [],
+            "latency_ms": 216.513,
+            "req_bytes": 211,
+            "resp_bytes": 167,
+            "is_error": false
+          },
+          {
+            "method": "tools/list",
+            "tool": null,
+            "args_summary": {},
+            "returned_skill_ids": [],
+            "latency_ms": 0.15,
+            "req_bytes": 47,
+            "resp_bytes": 3621,
+            "is_error": false
+          }
+        ],
+        "expected_skills": [
+          "anthropics-skills:brand-guidelines",
+          "anthropics-skills:internal-comms",
+          "openclaw-bundled:diagram-maker"
+        ],
+        "irrelevant_skills_loaded": []
+      },
+      "evaluation": {
+        "task_id": "launch-pack-brand-comms-v1",
+        "task_completed": true,
+        "passed_all": false,
+        "passed_checks": 6,
+        "total_checks": 7,
+        "quality_score": 80.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "files_exist",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "md=475, svg=3615, html=8494"
+          },
+          {
+            "name": "metrics_accuracy",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "md_missing=[], html_missing=[]"
+          },
+          {
+            "name": "3p_format_and_brevity",
+            "weight": 20.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "header=False, secs=[], words=69"
+          },
+          {
+            "name": "svg_architecture_valid",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "viewbox=True, missing_stages=[], connectors=True"
+          },
+          {
+            "name": "brand_guidelines_colors",
+            "weight": 20.0,
+            "passed": true,
+            "points": 20.0,
+            "detail": "#141413=True, #faf9f5=True, #d97757=True, blue_or_green=True"
+          },
+          {
+            "name": "brand_guidelines_typography_self_contained",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "poppins=True, lora=True, external_cdn=False"
+          },
+          {
+            "name": "browser_render_launch_brief",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "novagrid=True, diagram_present=True"
+          }
+        ]
+      }
+    }
+  },
+  "delta_b_minus_a": {
+    "quality_score_delta": 30.0,
+    "passed_checks_delta": 2,
+    "wall_clock_seconds_delta": -31.752,
+    "api_calls_delta": -1,
+    "tool_calls_delta": -3,
+    "total_tokens_delta": -31718,
+    "output_tokens_delta": -342,
+    "estimated_cost_usd_delta": -0.001645
+  }
+}

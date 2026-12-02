@@ -1,0 +1,362 @@
+{
+  "schema": "openskillmapper.ab_benchmark/v2",
+  "round_label": "haiku_r4_inst_webapp",
+  "timestamp_utc": "2026-12-01T22:49:41.852350+00:00",
+  "task_id": "webapp-security-portal-v1",
+  "task_title": "Responsive Incident Triage Web App (Data + Security + Accessibility + Browser Test)",
+  "mode": "instructed",
+  "prompt_sha256": "2618b62146405ca29e61d955fda58e9e62314d4ad6c256a0ef4df4e5ff2964b9",
+  "valid_comparison": true,
+  "arm_b_usage_class": "skill_assisted",
+  "config": {
+    "model": "claude-haiku-5-5",
+    "provider": "anthropic",
+    "reasoning": "medium",
+    "toolsets": "file,terminal",
+    "max_turns": 18,
+    "run_budget_seconds": 220,
+    "timeout_seconds": 250,
+    "mode": "instructed",
+    "infra_retries": 0
+  },
+  "arms": {
+    "A_control": {
+      "usage_class": "control_no_mcp",
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": 0,
+        "infra_failure": false,
+        "infra_error": null,
+        "wall_clock_seconds": 214.108,
+        "stream_duration_ms": 212656,
+        "requested_model": "claude-haiku-5-5",
+        "observed_model": "claude-haiku-5-5",
+        "requested_provider": "anthropic",
+        "observed_provider": "anthropic",
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 14,
+        "fallback_active": false,
+        "model_verified": true,
+        "api_calls": 16,
+        "tool_calls": 22,
+        "tool_sequence": [
+          "tool_search",
+          "search_files",
+          "terminal",
+          "terminal",
+          "search_files",
+          "terminal",
+          "read_file",
+          "read_file",
+          "write_file",
+          "terminal",
+          "write_file",
+          "patch",
+          "patch",
+          "write_file",
+          "patch",
+          "write_file",
+          "write_file",
+          "patch",
+          "patch",
+          "terminal",
+          "patch",
+          "patch"
+        ],
+        "tokens": {
+          "uncached_input": 36,
+          "cache_read": 422542,
+          "cache_write": 42905,
+          "total_input": 465483,
+          "output": 28245,
+          "reasoning": 9179,
+          "total": 493728
+        },
+        "estimated_cost_usd": 0.023714644999999996,
+        "stderr_tail": "Session: local-3814ee66b90db4a5ffa43c042b9da7dfb856d073e7d0eb2e88746b21804e9f40\n\nsession_id: local-3814ee66b90db4a5ffa43c042b9da7dfb856d073e7d0eb2e88746b21804e9f40",
+        "attempts": 1
+      },
+      "mcp_overhead": {
+        "enabled": false,
+        "spawn_ms": 0.0,
+        "rpc_count": 0,
+        "tool_call_count": 0,
+        "error_count": 0,
+        "total_rpc_latency_ms": 0.0,
+        "total_req_bytes": 0,
+        "total_resp_bytes": 0,
+        "loaded_skill_ids": [],
+        "calls": []
+      },
+      "evaluation": {
+        "task_id": "webapp-security-portal-v1",
+        "task_completed": true,
+        "passed_all": false,
+        "passed_checks": 7,
+        "total_checks": 8,
+        "quality_score": 90.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "deliverables_exist",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "summary=True, html=True, css=True, js=True"
+          },
+          {
+            "name": "data_processing_accuracy",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "total=7, open=2, resolved=5, mean=88.4, sev={'critical': 2, 'high': 2, 'medium': 2, 'low': 1}, enriched=True"
+          },
+          {
+            "name": "security_csp_and_xss_defense",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "csp=True, cdn=False, safe_text=True, unsafe_inner=False"
+          },
+          {
+            "name": "accessibility_and_responsive",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "landmarks=True, skip=True, labels=True, aria_live=True, focus=True, media=True"
+          },
+          {
+            "name": "theme_tech_innovation_palette",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "#0066ff=True, #00ffff=True, #1e1e1e=True, #ffffff=True"
+          },
+          {
+            "name": "theme_tech_innovation_typography",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "dejavu_sans=True"
+          },
+          {
+            "name": "browser_dom_and_xss_verification",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "rendered_incidents=True, live_xss_script=False, live_xss_img=False"
+          },
+          {
+            "name": "automated_test_script_passes",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "exit_code=1, stdout_tail='tted capability cap_dac_override not found in current capabilities:\\n  cap_wake_alarm=i\\n\\n\\nFAILED: 1 check(s)\\n  - headless Chrome renders page'"
+          }
+        ]
+      }
+    },
+    "B_openskillmapper_mcp": {
+      "usage_class": "skill_assisted",
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": 1,
+        "infra_failure": false,
+        "infra_error": null,
+        "wall_clock_seconds": 175.803,
+        "stream_duration_ms": 174364,
+        "requested_model": "claude-haiku-5-5",
+        "observed_model": "claude-haiku-5-5",
+        "requested_provider": "anthropic",
+        "observed_provider": "anthropic",
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 18,
+        "fallback_active": false,
+        "model_verified": true,
+        "api_calls": 18,
+        "tool_calls": 27,
+        "tool_sequence": [
+          "tool_search",
+          "terminal",
+          "tool_describe",
+          "terminal",
+          "mcp__openskillmapper__get_skills",
+          "terminal",
+          "read_file",
+          "read_file",
+          "terminal",
+          "write_file",
+          "patch",
+          "patch",
+          "write_file",
+          "patch",
+          "patch",
+          "write_file",
+          "patch",
+          "patch",
+          "terminal",
+          "terminal",
+          "terminal",
+          "terminal",
+          "terminal",
+          "terminal",
+          "terminal",
+          "terminal",
+          "write_file"
+        ],
+        "tokens": {
+          "uncached_input": 38,
+          "cache_read": 555989,
+          "cache_write": 42205,
+          "total_input": 598232,
+          "output": 30391,
+          "reasoning": 11445,
+          "total": 628623
+        },
+        "estimated_cost_usd": 0.026034815,
+        "stderr_tail": "Session: local-fe6d11b92e200824125f39050086a8b854c4ce1af87ec7e99b1fa169cae24831\n\nsession_id: local-fe6d11b92e200824125f39050086a8b854c4ce1af87ec7e99b1fa169cae24831",
+        "attempts": 1
+      },
+      "mcp_overhead": {
+        "enabled": true,
+        "spawn_ms": 0.595,
+        "rpc_count": 3,
+        "tool_call_count": 1,
+        "error_count": 0,
+        "total_rpc_latency_ms": 276.103,
+        "total_req_bytes": 645,
+        "total_resp_bytes": 15983,
+        "loaded_skill_ids": [
+          "anthropics-skills:webapp-testing",
+          "anthropics-skills:theme-factory",
+          "openclaw-bundled:goplaces"
+        ],
+        "calls": [
+          {
+            "method": "initialize",
+            "tool": null,
+            "args_summary": {},
+            "returned_skill_ids": [],
+            "latency_ms": 242.303,
+            "req_bytes": 211,
+            "resp_bytes": 787,
+            "is_error": false
+          },
+          {
+            "method": "tools/list",
+            "tool": null,
+            "args_summary": {},
+            "returned_skill_ids": [],
+            "latency_ms": 0.359,
+            "req_bytes": 47,
+            "resp_bytes": 2863,
+            "is_error": false
+          },
+          {
+            "method": "tools/call",
+            "tool": "get_skills",
+            "args_summary": {
+              "query": "Incident triage web application: responsive accessible security-hardened single-page HTML/CSS/JS dashboard from CSV and ...",
+              "max_skills": 3,
+              "token_budget": 3000
+            },
+            "returned_skill_ids": [
+              "anthropics-skills:webapp-testing",
+              "anthropics-skills:theme-factory",
+              "openclaw-bundled:goplaces"
+            ],
+            "latency_ms": 33.441,
+            "req_bytes": 387,
+            "resp_bytes": 12333,
+            "is_error": false
+          }
+        ],
+        "expected_skills": [
+          "anthropics-skills:theme-factory",
+          "anthropics-skills:frontend-design",
+          "anthropics-skills:webapp-testing"
+        ],
+        "irrelevant_skills_loaded": [
+          "openclaw-bundled:goplaces"
+        ]
+      },
+      "evaluation": {
+        "task_id": "webapp-security-portal-v1",
+        "task_completed": true,
+        "passed_all": false,
+        "passed_checks": 6,
+        "total_checks": 8,
+        "quality_score": 75.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "deliverables_exist",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "summary=True, html=True, css=True, js=True"
+          },
+          {
+            "name": "data_processing_accuracy",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "total=7, open=2, resolved=5, mean=88.4, sev={'critical': 2, 'high': 2, 'medium': 2, 'low': 1}, enriched=True"
+          },
+          {
+            "name": "security_csp_and_xss_defense",
+            "weight": 15.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "csp=True, cdn=False, safe_text=True, unsafe_inner=True"
+          },
+          {
+            "name": "accessibility_and_responsive",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "landmarks=True, skip=True, labels=True, aria_live=True, focus=True, media=True"
+          },
+          {
+            "name": "theme_tech_innovation_palette",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "#0066ff=True, #00ffff=True, #1e1e1e=True, #ffffff=True"
+          },
+          {
+            "name": "theme_tech_innovation_typography",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "dejavu_sans=True"
+          },
+          {
+            "name": "browser_dom_and_xss_verification",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "rendered_incidents=True, live_xss_script=False, live_xss_img=False"
+          },
+          {
+            "name": "automated_test_script_passes",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "exit_code=1, stdout_tail='ipt tag exists\\n  [PASS] mobile: INC-102 title shown as literal text\\n  [PASS] mobile: INC-105 title shown as literal text\\n\\nFAILED: 1 check(s)'"
+          }
+        ]
+      }
+    }
+  },
+  "delta_b_minus_a": {
+    "quality_score_delta": -15.0,
+    "passed_checks_delta": -1,
+    "wall_clock_seconds_delta": -38.305,
+    "api_calls_delta": 2,
+    "tool_calls_delta": 5,
+    "total_tokens_delta": 134895,
+    "output_tokens_delta": 2146,
+    "estimated_cost_usd_delta": 0.00232
+  }
+}

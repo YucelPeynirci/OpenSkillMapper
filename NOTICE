@@ -1,0 +1,12 @@
+OpenSkillMapper
+Copyright 2026 OpenSkillMapper Contributors
+
+This product includes software developed by the OpenSkillMapper project.
+Licensed under the Apache License, Version 2.0 (the "License").
+
+External Specifications & References:
+- Agent Skills Specification (https://agentskills.io)
+- Hermes Agent skill metadata conventions (metadata.hermes.*)
+- OpenClaw / ClawHub skill metadata conventions (metadata.openclaw.*)
+- EverMind-AI/SkillCorpus (Apache-2.0) studied as a public research reference for
+  benchmarking and architectural comparison; no code was copied verbatim.

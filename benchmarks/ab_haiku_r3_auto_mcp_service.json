@@ -1,0 +1,367 @@
+{
+  "schema": "openskillmapper.ab_benchmark/v2",
+  "round_label": "haiku_r3_auto_mcp",
+  "timestamp_utc": "2026-12-01T22:24:38.939679+00:00",
+  "task_id": "mcp-service-spec-and-brief-v1",
+  "task_title": "Stdio MCP Inventory Server + Automated Tests + Midnight Galaxy Docs",
+  "mode": "autonomous",
+  "prompt_sha256": "48f7a92fe382fe865850a9d7257dd75a26370b8ab263b0072bee9b05e80962c7",
+  "valid_comparison": true,
+  "arm_b_usage_class": "skill_assisted",
+  "config": {
+    "model": "claude-haiku-5-5",
+    "provider": "anthropic",
+    "reasoning": "medium",
+    "toolsets": "file,terminal",
+    "max_turns": 16,
+    "run_budget_seconds": 180,
+    "timeout_seconds": 200,
+    "mode": "autonomous",
+    "infra_retries": 1
+  },
+  "arms": {
+    "A_control": {
+      "usage_class": "control_no_mcp",
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": 0,
+        "infra_failure": false,
+        "infra_error": null,
+        "wall_clock_seconds": 177.172,
+        "stream_duration_ms": 175358,
+        "requested_model": "claude-haiku-5-5",
+        "observed_model": "claude-haiku-5-5",
+        "requested_provider": "anthropic",
+        "observed_provider": "anthropic",
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 10,
+        "fallback_active": false,
+        "model_verified": true,
+        "api_calls": 12,
+        "tool_calls": 15,
+        "tool_sequence": [
+          "terminal",
+          "search_files",
+          "search_files",
+          "terminal",
+          "terminal",
+          "terminal",
+          "read_file",
+          "terminal",
+          "write_file",
+          "write_file",
+          "patch",
+          "patch",
+          "patch",
+          "terminal",
+          "write_file"
+        ],
+        "tokens": {
+          "uncached_input": 26,
+          "cache_read": 219341,
+          "cache_write": 30184,
+          "total_input": 249551,
+          "output": 16304,
+          "reasoning": 2848,
+          "total": 265855
+        },
+        "estimated_cost_usd": 0.01412101,
+        "stderr_tail": "Session: local-26d3783761ee5f9fafcbd863afbb706909c0cbbeb7ad5998f3518e4ddfc4c1a4\n\nsession_id: local-26d3783761ee5f9fafcbd863afbb706909c0cbbeb7ad5998f3518e4ddfc4c1a4",
+        "attempts": 2
+      },
+      "mcp_overhead": {
+        "enabled": false,
+        "spawn_ms": 0.0,
+        "rpc_count": 0,
+        "tool_call_count": 0,
+        "error_count": 0,
+        "total_rpc_latency_ms": 0.0,
+        "total_req_bytes": 0,
+        "total_resp_bytes": 0,
+        "loaded_skill_ids": [],
+        "calls": []
+      },
+      "evaluation": {
+        "task_id": "mcp-service-spec-and-brief-v1",
+        "task_completed": true,
+        "passed_all": true,
+        "passed_checks": 8,
+        "total_checks": 8,
+        "quality_score": 100.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "files_exist",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "server=True, test=True, docs=True"
+          },
+          {
+            "name": "mcp_protocol_init_and_list",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "rc=0, clean_stdout=True, tools=['get_asset', 'list_assets'], r5_err=True"
+          },
+          {
+            "name": "mcp_tool_annotations",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "annotations_ok=True"
+          },
+          {
+            "name": "mcp_tools_call_behavior",
+            "weight": 20.0,
+            "passed": true,
+            "points": 20.0,
+            "detail": "tools_call_ok=True"
+          },
+          {
+            "name": "automated_mcp_tests_pass",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "exit_code=0"
+          },
+          {
+            "name": "theme_midnight_galaxy_palette",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "#2b1e3e=True, #4a4e8f=True, #a490c2=True, #e6e6fa=True"
+          },
+          {
+            "name": "theme_midnight_galaxy_typography",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "freesans=True, external_cdn=False"
+          },
+          {
+            "name": "browser_render_docs",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "list_assets=True, get_asset=True"
+          }
+        ]
+      }
+    },
+    "B_openskillmapper_mcp": {
+      "usage_class": "skill_assisted",
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": 0,
+        "infra_failure": false,
+        "infra_error": null,
+        "wall_clock_seconds": 121.185,
+        "stream_duration_ms": 119716,
+        "requested_model": "claude-haiku-5-5",
+        "observed_model": "claude-haiku-5-5",
+        "requested_provider": "anthropic",
+        "observed_provider": "anthropic",
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 8,
+        "fallback_active": false,
+        "model_verified": true,
+        "api_calls": 11,
+        "tool_calls": 14,
+        "tool_sequence": [
+          "terminal",
+          "tool_search",
+          "terminal",
+          "tool_describe",
+          "mcp__openskillmapper__get_skills",
+          "mcp__openskillmapper__list_skills",
+          "mcp__openskillmapper__load_skill_file",
+          "write_file",
+          "write_file",
+          "patch",
+          "terminal",
+          "terminal",
+          "write_file",
+          "terminal"
+        ],
+        "tokens": {
+          "uncached_input": 24,
+          "cache_read": 160106,
+          "cache_write": 33013,
+          "total_input": 193143,
+          "output": 18362,
+          "reasoning": 3036,
+          "total": 211505
+        },
+        "estimated_cost_usd": 0.014911085000000001,
+        "stderr_tail": "Session: local-8898093c6220b022a95a55d774f491b66f8568b2795466848aefe00ae7fe5dbc\n\nsession_id: local-8898093c6220b022a95a55d774f491b66f8568b2795466848aefe00ae7fe5dbc",
+        "attempts": 1
+      },
+      "mcp_overhead": {
+        "enabled": true,
+        "spawn_ms": 0.714,
+        "rpc_count": 5,
+        "tool_call_count": 3,
+        "error_count": 1,
+        "total_rpc_latency_ms": 265.524,
+        "total_req_bytes": 922,
+        "total_resp_bytes": 5691,
+        "loaded_skill_ids": [
+          "anthropics-skills:theme-factory"
+        ],
+        "calls": [
+          {
+            "method": "initialize",
+            "tool": null,
+            "args_summary": {},
+            "returned_skill_ids": [],
+            "latency_ms": 255.373,
+            "req_bytes": 211,
+            "resp_bytes": 787,
+            "is_error": false
+          },
+          {
+            "method": "tools/list",
+            "tool": null,
+            "args_summary": {},
+            "returned_skill_ids": [],
+            "latency_ms": 0.197,
+            "req_bytes": 47,
+            "resp_bytes": 2840,
+            "is_error": false
+          },
+          {
+            "method": "tools/call",
+            "tool": "get_skills",
+            "args_summary": {
+              "query": "Midnight Galaxy presentation theme HTML documentation page",
+              "skill_ids": [
+                "midnight-galaxy"
+              ],
+              "max_skills": 3,
+              "token_budget": 8000
+            },
+            "returned_skill_ids": [],
+            "latency_ms": 0.316,
+            "req_bytes": 256,
+            "resp_bytes": 161,
+            "is_error": true
+          },
+          {
+            "method": "tools/call",
+            "tool": "list_skills",
+            "args_summary": {
+              "query": "midnight galaxy theme",
+              "top_k": 20,
+              "min_score": 0.1
+            },
+            "returned_skill_ids": [
+              "anthropics-skills:theme-factory"
+            ],
+            "latency_ms": 4.56,
+            "req_bytes": 180,
+            "resp_bytes": 940,
+            "is_error": false
+          },
+          {
+            "method": "tools/call",
+            "tool": "load_skill_file",
+            "args_summary": {
+              "skill_id": "anthropics-skills:theme-factory",
+              "file_path": "themes/midnight-galaxy.md"
+            },
+            "returned_skill_ids": [
+              "anthropics-skills:theme-factory"
+            ],
+            "latency_ms": 5.078,
+            "req_bytes": 228,
+            "resp_bytes": 963,
+            "is_error": false
+          }
+        ],
+        "expected_skills": [
+          "anthropics-skills:mcp-builder",
+          "anthropics-skills:theme-factory"
+        ],
+        "irrelevant_skills_loaded": []
+      },
+      "evaluation": {
+        "task_id": "mcp-service-spec-and-brief-v1",
+        "task_completed": true,
+        "passed_all": true,
+        "passed_checks": 8,
+        "total_checks": 8,
+        "quality_score": 100.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "files_exist",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "server=True, test=True, docs=True"
+          },
+          {
+            "name": "mcp_protocol_init_and_list",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "rc=0, clean_stdout=True, tools=['get_asset', 'list_assets'], r5_err=True"
+          },
+          {
+            "name": "mcp_tool_annotations",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "annotations_ok=True"
+          },
+          {
+            "name": "mcp_tools_call_behavior",
+            "weight": 20.0,
+            "passed": true,
+            "points": 20.0,
+            "detail": "tools_call_ok=True"
+          },
+          {
+            "name": "automated_mcp_tests_pass",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "exit_code=0"
+          },
+          {
+            "name": "theme_midnight_galaxy_palette",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "#2b1e3e=True, #4a4e8f=True, #a490c2=True, #e6e6fa=True"
+          },
+          {
+            "name": "theme_midnight_galaxy_typography",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "freesans=True, external_cdn=False"
+          },
+          {
+            "name": "browser_render_docs",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "list_assets=True, get_asset=True"
+          }
+        ]
+      }
+    }
+  },
+  "delta_b_minus_a": {
+    "quality_score_delta": 0.0,
+    "passed_checks_delta": 0,
+    "wall_clock_seconds_delta": -55.987,
+    "api_calls_delta": -1,
+    "tool_calls_delta": -1,
+    "total_tokens_delta": -54350,
+    "output_tokens_delta": 2058,
+    "estimated_cost_usd_delta": 0.00079
+  }
+}

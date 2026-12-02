@@ -1,0 +1,14 @@
+{
+  "schema": "openskillmapper.sources/v1",
+  "sources": [
+    {
+      "source_id": "huggingface-skills",
+      "kind": "git_repo",
+      "location": "https://github.com/huggingface/skills.git",
+      "trust_tier": "pinned_git",
+      "pinned_revision": "6d0f08581306e0bf1e5570ba3976de3d39a14c55",
+      "subpath": "skills",
+      "allowed_hosts": ["github.com"]
+    }
+  ]
+}

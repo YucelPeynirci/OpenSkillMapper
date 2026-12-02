@@ -1,0 +1,15 @@
+{
+  "schema": "openskillmapper.sources/v1",
+  "sources": [
+    {
+      "source_id": "local-verified-skills",
+      "kind": "local_dir",
+      "location": "./skills",
+      "trust_tier": "verified_local",
+      "default_license": "Apache-2.0",
+      "pinned_revision": null,
+      "allowed_hosts": [],
+      "require_manifest_hash": false
+    }
+  ]
+}

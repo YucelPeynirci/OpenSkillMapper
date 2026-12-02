@@ -1,0 +1,56 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "openskillmapper"
+version = "0.6.1"
+description = "Universal, local-first, MCP-first engine for verified Agent Skills discovery, security auditing, ranking, and on-demand loading."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+authors = [
+    { name = "OpenSkillMapper Contributors" }
+]
+keywords = [
+    "ai-agents",
+    "agent-skills",
+    "mcp",
+    "model-context-protocol",
+    "skill-discovery",
+    "local-first",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries",
+]
+dependencies = []
+
+[project.optional-dependencies]
+yaml = ["PyYAML>=6.0"]
+embeddings = ["fastembed>=0.3.0", "numpy>=1.24.0"]
+dev = ["pytest>=8.0", "PyYAML>=6.0"]
+
+[project.scripts]
+openskillmapper = "openskillmapper.cli:main"
+osm = "openskillmapper.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/YucelPeynirci/OpenSkillMapper"
+Repository = "https://github.com/YucelPeynirci/OpenSkillMapper"
+Issues = "https://github.com/YucelPeynirci/OpenSkillMapper/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/openskillmapper"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

@@ -1,0 +1,306 @@
+{
+  "schema": "openskillmapper.ab_benchmark/v1",
+  "round_label": "haiku-r1-webapp",
+  "timestamp_utc": "2026-12-01T19:54:37.329912+00:00",
+  "task_id": "webapp-security-portal-v1",
+  "task_title": "Responsive Incident Triage Web App (Data + Security + Accessibility + Browser Test)",
+  "config": {
+    "model": "claude-haiku-5-5",
+    "provider": "anthropic",
+    "reasoning": "medium",
+    "toolsets": "file,terminal",
+    "max_turns": 18,
+    "run_budget_seconds": 180,
+    "timeout_seconds": 210
+  },
+  "arms": {
+    "A_control": {
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": 0,
+        "wall_clock_seconds": 204.522,
+        "stream_duration_ms": 203117,
+        "requested_model": "claude-haiku-5-5",
+        "observed_model": "claude-haiku-5-5",
+        "requested_provider": "anthropic",
+        "observed_provider": "anthropic",
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 12,
+        "fallback_active": false,
+        "model_verified": true,
+        "api_calls": 13,
+        "tool_calls": 17,
+        "tool_sequence": [
+          "terminal",
+          "search_files",
+          "terminal",
+          "terminal",
+          "read_file",
+          "read_file",
+          "terminal",
+          "write_file",
+          "terminal",
+          "write_file",
+          "write_file",
+          "write_file",
+          "patch",
+          "patch",
+          "patch",
+          "write_file",
+          "patch"
+        ],
+        "tokens": {
+          "uncached_input": 30,
+          "cache_read": 312580,
+          "cache_write": 48879,
+          "total_input": 361489,
+          "output": 38174,
+          "reasoning": 17004,
+          "total": 399663
+        },
+        "estimated_cost_usd": 0.028325674999999998,
+        "stderr_tail": "Session: local-80b0ef1bef7b882247d404abd468fc180983a89e08e0f4d409d009ff3091aba5\n\nsession_id: local-80b0ef1bef7b882247d404abd468fc180983a89e08e0f4d409d009ff3091aba5"
+      },
+      "mcp_overhead": {
+        "enabled": false,
+        "spawn_ms": 0.0,
+        "rpc_count": 0,
+        "tool_call_count": 0,
+        "error_count": 0,
+        "total_rpc_latency_ms": 0.0,
+        "total_req_bytes": 0,
+        "total_resp_bytes": 0,
+        "loaded_skill_ids": [],
+        "calls": []
+      },
+      "evaluation": {
+        "task_id": "webapp-security-portal-v1",
+        "task_completed": true,
+        "passed_all": false,
+        "passed_checks": 7,
+        "total_checks": 8,
+        "quality_score": 90.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "deliverables_exist",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "summary=True, html=True, css=True, js=True"
+          },
+          {
+            "name": "data_processing_accuracy",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "total=7, open=2, resolved=5, mean=88.4, sev={'critical': 2, 'high': 2, 'medium': 2, 'low': 1}, enriched=True"
+          },
+          {
+            "name": "security_csp_and_xss_defense",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "csp=True, cdn=False, safe_text=True, unsafe_inner=False"
+          },
+          {
+            "name": "accessibility_and_responsive",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "landmarks=True, skip=True, labels=True, aria_live=True, focus=True, media=True"
+          },
+          {
+            "name": "theme_tech_innovation_palette",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "#0066ff=True, #00ffff=True, #1e1e1e=True, #ffffff=True"
+          },
+          {
+            "name": "theme_tech_innovation_typography",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "dejavu_sans=True"
+          },
+          {
+            "name": "browser_dom_and_xss_verification",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "rendered_incidents=True, live_xss_script=False, live_xss_img=False"
+          },
+          {
+            "name": "automated_test_script_passes",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "exit_code=1, stdout_tail='chrome\\nFAIL  browser: checks completed: BrokenPipeError: [Errno 32] Broken pipe\\n----------------------------------------\\n44 passed, 1 failed'"
+          }
+        ]
+      }
+    },
+    "B_openskillmapper_mcp": {
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": 0,
+        "wall_clock_seconds": 182.959,
+        "stream_duration_ms": 181598,
+        "requested_model": "claude-haiku-5-5",
+        "observed_model": "claude-haiku-5-5",
+        "requested_provider": "anthropic",
+        "observed_provider": "anthropic",
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 12,
+        "fallback_active": false,
+        "model_verified": true,
+        "api_calls": 14,
+        "tool_calls": 14,
+        "tool_sequence": [
+          "terminal",
+          "search_files",
+          "terminal",
+          "terminal",
+          "terminal",
+          "terminal",
+          "write_file",
+          "terminal",
+          "write_file",
+          "write_file",
+          "write_file",
+          "write_file",
+          "patch",
+          "patch"
+        ],
+        "tokens": {
+          "uncached_input": 30,
+          "cache_read": 311782,
+          "cache_write": 40750,
+          "total_input": 352562,
+          "output": 24309,
+          "reasoning": 9822,
+          "total": 376871
+        },
+        "estimated_cost_usd": 0.02036907,
+        "stderr_tail": "Session: local-6a2c3d1775284704ba01553bc6933542808846827cb71777a7e04c82c5d1663e\n\nsession_id: local-6a2c3d1775284704ba01553bc6933542808846827cb71777a7e04c82c5d1663e"
+      },
+      "mcp_overhead": {
+        "enabled": true,
+        "spawn_ms": 0.662,
+        "rpc_count": 2,
+        "tool_call_count": 0,
+        "error_count": 0,
+        "total_rpc_latency_ms": 205.92,
+        "total_req_bytes": 258,
+        "total_resp_bytes": 3141,
+        "loaded_skill_ids": [],
+        "calls": [
+          {
+            "method": "initialize",
+            "tool": null,
+            "args_summary": {},
+            "returned_skill_ids": [],
+            "latency_ms": 205.784,
+            "req_bytes": 211,
+            "resp_bytes": 167,
+            "is_error": false
+          },
+          {
+            "method": "tools/list",
+            "tool": null,
+            "args_summary": {},
+            "returned_skill_ids": [],
+            "latency_ms": 0.136,
+            "req_bytes": 47,
+            "resp_bytes": 2974,
+            "is_error": false
+          }
+        ],
+        "expected_skills": [
+          "anthropics-skills:theme-factory",
+          "anthropics-skills:frontend-design",
+          "anthropics-skills:webapp-testing"
+        ],
+        "irrelevant_skills_loaded": []
+      },
+      "evaluation": {
+        "task_id": "webapp-security-portal-v1",
+        "task_completed": true,
+        "passed_all": true,
+        "passed_checks": 8,
+        "total_checks": 8,
+        "quality_score": 100.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "deliverables_exist",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "summary=True, html=True, css=True, js=True"
+          },
+          {
+            "name": "data_processing_accuracy",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "total=7, open=2, resolved=5, mean=88.4, sev={'critical': 2, 'high': 2, 'medium': 2, 'low': 1}, enriched=True"
+          },
+          {
+            "name": "security_csp_and_xss_defense",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "csp=True, cdn=False, safe_text=True, unsafe_inner=False"
+          },
+          {
+            "name": "accessibility_and_responsive",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "landmarks=True, skip=True, labels=True, aria_live=True, focus=True, media=True"
+          },
+          {
+            "name": "theme_tech_innovation_palette",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "#0066ff=True, #00ffff=True, #1e1e1e=True, #ffffff=True"
+          },
+          {
+            "name": "theme_tech_innovation_typography",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "dejavu_sans=True"
+          },
+          {
+            "name": "browser_dom_and_xss_verification",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "rendered_incidents=True, live_xss_script=False, live_xss_img=False"
+          },
+          {
+            "name": "automated_test_script_passes",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "exit_code=0, stdout_tail='payload rendered as inert escaped text\\nPASS only app.js script element present (found 1)\\nPASS no onerror handlers in DOM\\n\\nAll checks passed.'"
+          }
+        ]
+      }
+    }
+  },
+  "delta_b_minus_a": {
+    "quality_score_delta": 10.0,
+    "passed_checks_delta": 1,
+    "wall_clock_seconds_delta": -21.563,
+    "api_calls_delta": 1,
+    "tool_calls_delta": -3,
+    "total_tokens_delta": -22792,
+    "output_tokens_delta": -13865,
+    "estimated_cost_usd_delta": -0.007957
+  }
+}

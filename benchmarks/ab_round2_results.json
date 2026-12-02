@@ -1,0 +1,336 @@
+{
+  "schema": "openskillmapper.ab_benchmark/v1",
+  "round_label": "round2",
+  "timestamp_utc": "2026-12-01T17:52:56.907170+00:00",
+  "task_id": "executive-3p-ocean-brief-v1",
+  "config": {
+    "model": "claude-sonnet-5-5",
+    "provider": "anthropic",
+    "reasoning": "medium",
+    "toolsets": "file",
+    "max_turns": 12,
+    "run_budget_seconds": 180,
+    "timeout_seconds": 240
+  },
+  "arms": {
+    "A_control": {
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": 0,
+        "wall_clock_seconds": 60.83,
+        "stream_duration_ms": 59467,
+        "requested_model": "claude-sonnet-5-5",
+        "observed_model": "claude-sonnet-5-5",
+        "requested_provider": "anthropic",
+        "observed_provider": "anthropic",
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 2,
+        "fallback_active": false,
+        "model_verified": true,
+        "api_calls": 4,
+        "tool_calls": 5,
+        "tool_sequence": [
+          "read_file",
+          "search_files",
+          "search_files",
+          "write_file",
+          "write_file"
+        ],
+        "tokens": {
+          "uncached_input": 10,
+          "cache_read": 19718,
+          "cache_write": 4648,
+          "total_input": 24376,
+          "output": 2622,
+          "reasoning": 169,
+          "total": 26998
+        },
+        "estimated_cost_usd": 0.0398318,
+        "stderr_tail": "Session: local-4694e5f45ff32b0f2e699b871f0a02e1f859c36756beb557285b2eeca6a4b186\n\nsession_id: local-4694e5f45ff32b0f2e699b871f0a02e1f859c36756beb557285b2eeca6a4b186"
+      },
+      "mcp_overhead": {
+        "enabled": false,
+        "spawn_ms": 0.0,
+        "rpc_count": 0,
+        "tool_call_count": 0,
+        "error_count": 0,
+        "total_rpc_latency_ms": 0.0,
+        "total_req_bytes": 0,
+        "total_resp_bytes": 0,
+        "calls": []
+      },
+      "evaluation": {
+        "task_id": "executive-3p-ocean-brief-v1",
+        "task_completed": true,
+        "passed_all": false,
+        "passed_checks": 8,
+        "total_checks": 10,
+        "quality_score": 80.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "files_exist",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "md=647 chars, html=3384 chars"
+          },
+          {
+            "name": "metrics_accuracy",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "md_missing=[], html_missing=[]"
+          },
+          {
+            "name": "html_structure",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "skeleton=True, external_cdn=False, has_3p=True"
+          },
+          {
+            "name": "3p_header_format",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "first_line='# Atlas Platform Team - Weekly 3P Update', emoji=False, team=True, dates=False"
+          },
+          {
+            "name": "3p_sections_format",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "order=[], words={}, sentences={}"
+          },
+          {
+            "name": "3p_brevity",
+            "weight": 5.0,
+            "passed": true,
+            "points": 5.0,
+            "detail": "total_words=104 (target 40..220)"
+          },
+          {
+            "name": "theme_deep_navy",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "#1a2332 present=True"
+          },
+          {
+            "name": "theme_teal",
+            "weight": 7.5,
+            "passed": true,
+            "points": 7.5,
+            "detail": "#2d8b8b present=True"
+          },
+          {
+            "name": "theme_seafoam",
+            "weight": 7.5,
+            "passed": true,
+            "points": 7.5,
+            "detail": "#a8dadc present=True"
+          },
+          {
+            "name": "theme_cream_and_typography",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "#f1faee present=True, dejavu_sans present=True"
+          }
+        ]
+      }
+    },
+    "B_openskillmapper_mcp": {
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": 0,
+        "wall_clock_seconds": 33.751,
+        "stream_duration_ms": 32399,
+        "requested_model": "claude-sonnet-5-5",
+        "observed_model": "claude-sonnet-5-5",
+        "requested_provider": "anthropic",
+        "observed_provider": "anthropic",
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 0,
+        "fallback_active": false,
+        "model_verified": true,
+        "api_calls": 6,
+        "tool_calls": 10,
+        "tool_sequence": [
+          "read_file",
+          "tool_search",
+          "mcp__openskillmapper__search_skills",
+          "mcp__openskillmapper__search_skills",
+          "tool_call",
+          "tool_call",
+          "mcp__openskillmapper__load_skill_file",
+          "mcp__openskillmapper__load_skill_file",
+          "write_file",
+          "write_file"
+        ],
+        "tokens": {
+          "uncached_input": 14,
+          "cache_read": 46622,
+          "cache_write": 15587,
+          "total_input": 62223,
+          "output": 2963,
+          "reasoning": 0,
+          "total": 65186
+        },
+        "estimated_cost_usd": 0.0732877,
+        "stderr_tail": "Session: local-85af005ccdb75d90b012065d8bf1e5a14e03d45373cd84eef74c8e096168e1c8\n\nsession_id: local-85af005ccdb75d90b012065d8bf1e5a14e03d45373cd84eef74c8e096168e1c8"
+      },
+      "mcp_overhead": {
+        "enabled": true,
+        "spawn_ms": 0.629,
+        "rpc_count": 6,
+        "tool_call_count": 4,
+        "error_count": 0,
+        "total_rpc_latency_ms": 223.775,
+        "total_req_bytes": 1025,
+        "total_resp_bytes": 13872,
+        "calls": [
+          {
+            "method": "initialize",
+            "tool": null,
+            "latency_ms": 206.654,
+            "req_bytes": 211,
+            "resp_bytes": 167,
+            "is_error": false
+          },
+          {
+            "method": "tools/list",
+            "tool": null,
+            "latency_ms": 0.142,
+            "req_bytes": 47,
+            "resp_bytes": 2974,
+            "is_error": false
+          },
+          {
+            "method": "tools/call",
+            "tool": "search_skills",
+            "latency_ms": 5.348,
+            "req_bytes": 178,
+            "resp_bytes": 2606,
+            "is_error": false
+          },
+          {
+            "method": "tools/call",
+            "tool": "search_skills",
+            "latency_ms": 4.238,
+            "req_bytes": 174,
+            "resp_bytes": 3308,
+            "is_error": false
+          },
+          {
+            "method": "tools/call",
+            "tool": "load_skill_file",
+            "latency_ms": 4.271,
+            "req_bytes": 207,
+            "resp_bytes": 1002,
+            "is_error": false
+          },
+          {
+            "method": "tools/call",
+            "tool": "load_skill_file",
+            "latency_ms": 3.122,
+            "req_bytes": 208,
+            "resp_bytes": 3815,
+            "is_error": false
+          }
+        ]
+      },
+      "evaluation": {
+        "task_id": "executive-3p-ocean-brief-v1",
+        "task_completed": true,
+        "passed_all": true,
+        "passed_checks": 10,
+        "total_checks": 10,
+        "quality_score": 100.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "files_exist",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "md=600 chars, html=3309 chars"
+          },
+          {
+            "name": "metrics_accuracy",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "md_missing=[], html_missing=[]"
+          },
+          {
+            "name": "html_structure",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "skeleton=True, external_cdn=False, has_3p=True"
+          },
+          {
+            "name": "3p_header_format",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "first_line='\ud83c\udf0a Atlas Platform Team (2026-11-23 to 2026-11-29)', emoji=True, team=True, dates=True"
+          },
+          {
+            "name": "3p_sections_format",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "order=['progress', 'plans', 'problems'], words={'progress': 29, 'plans': 24, 'problems': 25}, sentences={'progress': 2, 'plans': 2, 'problems': 2}"
+          },
+          {
+            "name": "3p_brevity",
+            "weight": 5.0,
+            "passed": true,
+            "points": 5.0,
+            "detail": "total_words=88 (target 40..220)"
+          },
+          {
+            "name": "theme_deep_navy",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "#1a2332 present=True"
+          },
+          {
+            "name": "theme_teal",
+            "weight": 7.5,
+            "passed": true,
+            "points": 7.5,
+            "detail": "#2d8b8b present=True"
+          },
+          {
+            "name": "theme_seafoam",
+            "weight": 7.5,
+            "passed": true,
+            "points": 7.5,
+            "detail": "#a8dadc present=True"
+          },
+          {
+            "name": "theme_cream_and_typography",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "#f1faee present=True, dejavu_sans present=True"
+          }
+        ]
+      }
+    }
+  },
+  "delta_b_minus_a": {
+    "quality_score_delta": 20.0,
+    "passed_checks_delta": 2,
+    "wall_clock_seconds_delta": -27.079,
+    "api_calls_delta": 2,
+    "tool_calls_delta": 5,
+    "total_tokens_delta": 38188,
+    "output_tokens_delta": 341
+  }
+}

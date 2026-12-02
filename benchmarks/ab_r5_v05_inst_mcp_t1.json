@@ -1,0 +1,343 @@
+{
+  "schema": "openskillmapper.ab_benchmark/v2",
+  "round_label": "r5_v05_inst_mcp_t1",
+  "timestamp_utc": "2026-12-02T08:29:42.121123+00:00",
+  "task_id": "mcp-service-spec-and-brief-v1",
+  "task_title": "Stdio MCP Inventory Server + Automated Tests + Midnight Galaxy Docs",
+  "mode": "instructed",
+  "prompt_sha256": "9b69837b781e6b11f50a44c783cfc1c5aec50383b406453f7229c3cd726ed86d",
+  "valid_comparison": true,
+  "arm_b_usage_class": "skill_assisted",
+  "config": {
+    "model": "claude-haiku-5-5",
+    "provider": "anthropic",
+    "reasoning": "medium",
+    "toolsets": "file,terminal",
+    "max_turns": 16,
+    "run_budget_seconds": 180,
+    "timeout_seconds": 210,
+    "mode": "instructed",
+    "infra_retries": 1
+  },
+  "arms": {
+    "A_control": {
+      "usage_class": "infra_failure",
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": -124,
+        "infra_failure": false,
+        "infra_error": "subprocess timeout after 210s",
+        "wall_clock_seconds": 210.119,
+        "stream_duration_ms": null,
+        "requested_model": "claude-haiku-5-5",
+        "observed_model": "claude-haiku-5-5",
+        "requested_provider": "anthropic",
+        "observed_provider": "anthropic",
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 2,
+        "fallback_active": false,
+        "model_verified": true,
+        "api_calls": 2,
+        "tool_calls": 4,
+        "tool_sequence": [
+          "tool_search",
+          "terminal",
+          "search_files"
+        ],
+        "tokens": {
+          "uncached_input": 6,
+          "cache_read": 12241,
+          "cache_write": 4632,
+          "total_input": 16879,
+          "output": 900,
+          "reasoning": 309,
+          "total": 17779
+        },
+        "estimated_cost_usd": 0.00115201,
+        "stderr_tail": "Session: local-8b0ee6b8f2521262b03fbd185dbbcd0ade806d0829380c6dd9d76757bda76a36",
+        "attempts": 1
+      },
+      "mcp_overhead": {
+        "enabled": false,
+        "spawn_ms": 0.0,
+        "rpc_count": 0,
+        "tool_call_count": 0,
+        "error_count": 0,
+        "total_rpc_latency_ms": 0.0,
+        "total_req_bytes": 0,
+        "total_resp_bytes": 0,
+        "loaded_skill_ids": [],
+        "calls": []
+      },
+      "evaluation": {
+        "task_id": "mcp-service-spec-and-brief-v1",
+        "task_completed": false,
+        "passed_all": false,
+        "passed_checks": 0,
+        "total_checks": 8,
+        "quality_score": 0.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "files_exist",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "server=False, test=False, docs=False"
+          },
+          {
+            "name": "mcp_protocol_init_and_list",
+            "weight": 15.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "server missing"
+          },
+          {
+            "name": "mcp_tool_annotations",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "annotations_ok=False"
+          },
+          {
+            "name": "mcp_tools_call_behavior",
+            "weight": 20.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "tools_call_ok=False"
+          },
+          {
+            "name": "automated_mcp_tests_pass",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "test script missing"
+          },
+          {
+            "name": "theme_midnight_galaxy_palette",
+            "weight": 15.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "#2b1e3e=False, #4a4e8f=False, #a490c2=False, #e6e6fa=False"
+          },
+          {
+            "name": "theme_midnight_galaxy_typography",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "freesans=False, external_cdn=False"
+          },
+          {
+            "name": "browser_render_docs",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "docs/api_reference.html missing"
+          }
+        ]
+      }
+    },
+    "B_openskillmapper_mcp": {
+      "usage_class": "skill_assisted",
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": 0,
+        "infra_failure": false,
+        "infra_error": null,
+        "wall_clock_seconds": 123.973,
+        "stream_duration_ms": 123241,
+        "requested_model": "claude-haiku-5-5",
+        "observed_model": "claude-haiku-5-5",
+        "requested_provider": "anthropic",
+        "observed_provider": "anthropic",
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 9,
+        "fallback_active": false,
+        "model_verified": true,
+        "api_calls": 11,
+        "tool_calls": 15,
+        "tool_sequence": [
+          "tool_search",
+          "terminal",
+          "tool_describe",
+          "read_file",
+          "mcp__openskillmapper__get_skills",
+          "tool_describe",
+          "mcp__openskillmapper__load_skill_file",
+          "write_file",
+          "patch",
+          "patch",
+          "write_file",
+          "terminal",
+          "terminal",
+          "write_file",
+          "terminal"
+        ],
+        "tokens": {
+          "uncached_input": 24,
+          "cache_read": 214097,
+          "cache_write": 37734,
+          "total_input": 251855,
+          "output": 24102,
+          "reasoning": 8086,
+          "total": 275957
+        },
+        "estimated_cost_usd": 0.01891112,
+        "stderr_tail": "Session: local-e8cc8205afb14db5e075ee59045d6a567f2901a6d8379ac1ac1ff527e603bba8\n\nsession_id: local-e8cc8205afb14db5e075ee59045d6a567f2901a6d8379ac1ac1ff527e603bba8",
+        "attempts": 1
+      },
+      "mcp_overhead": {
+        "enabled": true,
+        "spawn_ms": 0.567,
+        "rpc_count": 4,
+        "tool_call_count": 2,
+        "error_count": 0,
+        "total_rpc_latency_ms": 481.565,
+        "total_req_bytes": 863,
+        "total_resp_bytes": 19268,
+        "loaded_skill_ids": [
+          "anthropics-skills:mcp-builder",
+          "openclaw-bundled:python-debugpy",
+          "anthropics-skills:theme-factory"
+        ],
+        "calls": [
+          {
+            "method": "initialize",
+            "tool": null,
+            "args_summary": {},
+            "returned_skill_ids": [],
+            "latency_ms": 408.365,
+            "req_bytes": 212,
+            "resp_bytes": 811,
+            "is_error": false
+          },
+          {
+            "method": "tools/list",
+            "tool": null,
+            "args_summary": {},
+            "returned_skill_ids": [],
+            "latency_ms": 0.322,
+            "req_bytes": 47,
+            "resp_bytes": 2975,
+            "is_error": false
+          },
+          {
+            "method": "tools/call",
+            "tool": "get_skills",
+            "args_summary": {
+              "query": "Build a zero-dependency Python stdio MCP (JSON-RPC 2.0) server exposing read-only tools (list_assets, get_asset) with in..."
+            },
+            "returned_skill_ids": [
+              "anthropics-skills:mcp-builder",
+              "openclaw-bundled:python-debugpy",
+              "anthropics-skills:theme-factory"
+            ],
+            "latency_ms": 69.615,
+            "req_bytes": 394,
+            "resp_bytes": 14519,
+            "is_error": false
+          },
+          {
+            "method": "tools/call",
+            "tool": "load_skill_file",
+            "args_summary": {
+              "skill_id": "anthropics-skills:theme-factory",
+              "file_path": "themes/midnight-galaxy.md"
+            },
+            "returned_skill_ids": [
+              "anthropics-skills:theme-factory"
+            ],
+            "latency_ms": 3.263,
+            "req_bytes": 210,
+            "resp_bytes": 963,
+            "is_error": false
+          }
+        ],
+        "expected_skills": [
+          "anthropics-skills:mcp-builder",
+          "anthropics-skills:theme-factory"
+        ],
+        "irrelevant_skills_loaded": [
+          "openclaw-bundled:python-debugpy"
+        ]
+      },
+      "evaluation": {
+        "task_id": "mcp-service-spec-and-brief-v1",
+        "task_completed": true,
+        "passed_all": true,
+        "passed_checks": 8,
+        "total_checks": 8,
+        "quality_score": 100.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "files_exist",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "server=True, test=True, docs=True"
+          },
+          {
+            "name": "mcp_protocol_init_and_list",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "rc=0, clean_stdout=True, tools=['get_asset', 'list_assets'], r5_err=True"
+          },
+          {
+            "name": "mcp_tool_annotations",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "annotations_ok=True"
+          },
+          {
+            "name": "mcp_tools_call_behavior",
+            "weight": 20.0,
+            "passed": true,
+            "points": 20.0,
+            "detail": "tools_call_ok=True"
+          },
+          {
+            "name": "automated_mcp_tests_pass",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "exit_code=0"
+          },
+          {
+            "name": "theme_midnight_galaxy_palette",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "#2b1e3e=True, #4a4e8f=True, #a490c2=True, #e6e6fa=True"
+          },
+          {
+            "name": "theme_midnight_galaxy_typography",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "freesans=True, external_cdn=False"
+          },
+          {
+            "name": "browser_render_docs",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "list_assets=True, get_asset=True"
+          }
+        ]
+      }
+    }
+  },
+  "delta_b_minus_a": {
+    "quality_score_delta": 100.0,
+    "passed_checks_delta": 8,
+    "wall_clock_seconds_delta": -86.146,
+    "api_calls_delta": 9,
+    "tool_calls_delta": 11,
+    "total_tokens_delta": 258178,
+    "output_tokens_delta": 23202,
+    "estimated_cost_usd_delta": 0.017759
+  }
+}

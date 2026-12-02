@@ -1,0 +1,572 @@
+{
+  "catalog_size": 175,
+  "eval_cases": {
+    "total": 40,
+    "positive": 28,
+    "negative": 12
+  },
+  "ranking": {
+    "simple_bm25": {
+      "positive_queries": 28,
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "recall_at_5": 1.0,
+      "mrr_at_5": 1.0,
+      "group_recall_at_3": 0.9464,
+      "median_ms": 0.105,
+      "p95_ms": 0.166,
+      "by_slice": {
+        "multi": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 0.8125
+        },
+        "paraphrase": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 1.0
+        },
+        "single": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 1.0
+        }
+      }
+    },
+    "simple_tfidf": {
+      "positive_queries": 28,
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "recall_at_5": 1.0,
+      "mrr_at_5": 1.0,
+      "group_recall_at_3": 0.9821,
+      "median_ms": 0.377,
+      "p95_ms": 0.436,
+      "by_slice": {
+        "multi": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 0.9375
+        },
+        "paraphrase": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 1.0
+        },
+        "single": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 1.0
+        }
+      }
+    },
+    "sqlite_fts5": {
+      "positive_queries": 28,
+      "recall_at_1": 0.9643,
+      "recall_at_3": 0.9643,
+      "recall_at_5": 1.0,
+      "mrr_at_5": 0.9732,
+      "group_recall_at_3": 0.9107,
+      "median_ms": 0.397,
+      "p95_ms": 0.535,
+      "by_slice": {
+        "multi": {
+          "r1": 0.875,
+          "r3": 0.875,
+          "mrr": 0.9062,
+          "grp_cov3": 0.6875
+        },
+        "paraphrase": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 1.0
+        },
+        "single": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 1.0
+        }
+      }
+    },
+    "osm_hybrid_search": {
+      "positive_queries": 28,
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "recall_at_5": 1.0,
+      "mrr_at_5": 1.0,
+      "group_recall_at_3": 0.9821,
+      "median_ms": 6.522,
+      "p95_ms": 18.92,
+      "by_slice": {
+        "multi": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 0.9375
+        },
+        "paraphrase": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 1.0
+        },
+        "single": {
+          "r1": 1.0,
+          "r3": 1.0,
+          "mrr": 1.0,
+          "grp_cov3": 1.0
+        }
+      }
+    }
+  },
+  "selection": {
+    "simple_bm25_thresh18": {
+      "positive_precision": 0.6667,
+      "positive_group_recall": 0.9167,
+      "positive_f1": 0.7719,
+      "avg_selected_pos": 2.36,
+      "irrelevant_selected_pos": 22,
+      "redundant_selected_pos": 5,
+      "avg_loaded_tokens_pos": 6123.4,
+      "negative_abstention_accuracy": 0.6667,
+      "negative_false_positive_rate": 0.3333,
+      "negative_spurious_skills_total": 6,
+      "avg_spurious_loaded_tokens_neg": 785.9
+    },
+    "simple_tfidf_thresh022": {
+      "positive_precision": 0.9615,
+      "positive_group_recall": 0.6667,
+      "positive_f1": 0.7874,
+      "avg_selected_pos": 0.93,
+      "irrelevant_selected_pos": 1,
+      "redundant_selected_pos": 1,
+      "avg_loaded_tokens_pos": 1940.8,
+      "negative_abstention_accuracy": 1.0,
+      "negative_false_positive_rate": 0.0,
+      "negative_spurious_skills_total": 0,
+      "avg_spurious_loaded_tokens_neg": 0.0
+    },
+    "osm_discover_and_load": {
+      "positive_precision": 0.8333,
+      "positive_group_recall": 0.9444,
+      "positive_f1": 0.8854,
+      "avg_selected_pos": 1.5,
+      "irrelevant_selected_pos": 7,
+      "redundant_selected_pos": 1,
+      "avg_loaded_tokens_pos": 1917.9,
+      "negative_abstention_accuracy": 1.0,
+      "negative_false_positive_rate": 0.0,
+      "negative_spurious_skills_total": 0,
+      "avg_spurious_loaded_tokens_neg": 0.0
+    }
+  },
+  "osm_details": {
+    "positive": [
+      {
+        "case_id": "s01-durable-objects",
+        "slice": "single",
+        "selected": [
+          "cloudflare-skills:durable-objects"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 6118
+      },
+      {
+        "case_id": "s02-stripe-connect",
+        "slice": "single",
+        "selected": [
+          "stripe-ai-skills:connect-recommend"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 2232
+      },
+      {
+        "case_id": "s03-postgres-perf",
+        "slice": "single",
+        "selected": [
+          "supabase-skills:supabase-postgres-best-practices"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 3220
+      },
+      {
+        "case_id": "s04-trl-posttrain",
+        "slice": "single",
+        "selected": [
+          "huggingface-skills:trl-training"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 3972
+      },
+      {
+        "case_id": "s05-playwright-auto",
+        "slice": "single",
+        "selected": [
+          "openai-curated-skills:playwright"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 4043
+      },
+      {
+        "case_id": "s06-pdf-forms",
+        "slice": "single",
+        "selected": [
+          "anthropics-skills:pdf"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 10747
+      },
+      {
+        "case_id": "s07-gh-fix-ci",
+        "slice": "single",
+        "selected": [
+          "openai-curated-skills:gh-fix-ci"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 4147
+      },
+      {
+        "case_id": "s08-nextjs-cloudflare",
+        "slice": "single",
+        "selected": [
+          "cloudflare-skills:nextjs-on-cloudflare"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 2442
+      },
+      {
+        "case_id": "s09-cf-zero-trust",
+        "slice": "single",
+        "selected": [
+          "cloudflare-skills:cloudflare-one-migrations",
+          "cloudflare-skills:cloudflare-one"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 1,
+        "loaded_chars": 11812
+      },
+      {
+        "case_id": "s10-hf-zerogpu",
+        "slice": "single",
+        "selected": [
+          "huggingface-skills:huggingface-spaces"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 11782
+      },
+      {
+        "case_id": "s11-python-debugpy",
+        "slice": "single",
+        "selected": [
+          "openclaw-bundled:python-debugpy",
+          "openclaw-bundled:node-inspect-debugger"
+        ],
+        "irrelevant": [
+          "openclaw-bundled:node-inspect-debugger"
+        ],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 5693
+      },
+      {
+        "case_id": "s12-linear-issues",
+        "slice": "single",
+        "selected": [
+          "openai-curated-skills:linear",
+          "getsentry-skills:triage-frontend-issues",
+          "getsentry-skills:blog-writing-guide"
+        ],
+        "irrelevant": [
+          "getsentry-skills:triage-frontend-issues",
+          "getsentry-skills:blog-writing-guide"
+        ],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 11883
+      },
+      {
+        "case_id": "s13-vercel-deploy",
+        "slice": "single",
+        "selected": [
+          "openai-curated-skills:vercel-deploy",
+          "openai-curated-skills:aspnet-core"
+        ],
+        "irrelevant": [
+          "openai-curated-skills:aspnet-core"
+        ],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 7784
+      },
+      {
+        "case_id": "s14-mcp-builder",
+        "slice": "single",
+        "selected": [
+          "anthropics-skills:mcp-builder",
+          "openai-curated-skills:chatgpt-apps"
+        ],
+        "irrelevant": [
+          "openai-curated-skills:chatgpt-apps"
+        ],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 11695
+      },
+      {
+        "case_id": "m01-brand-and-comms",
+        "slice": "multi",
+        "selected": [
+          "anthropics-skills:brand-guidelines",
+          "anthropics-skills:internal-comms"
+        ],
+        "irrelevant": [],
+        "groups_covered": "2/2",
+        "redundant": 0,
+        "loaded_chars": 6287
+      },
+      {
+        "case_id": "m02-frontend-and-webapp-test",
+        "slice": "multi",
+        "selected": [
+          "anthropics-skills:webapp-testing",
+          "anthropics-skills:frontend-design"
+        ],
+        "irrelevant": [],
+        "groups_covered": "2/2",
+        "redundant": 0,
+        "loaded_chars": 11925
+      },
+      {
+        "case_id": "m03-workers-and-wrangler",
+        "slice": "multi",
+        "selected": [
+          "cloudflare-skills:workers-best-practices",
+          "cloudflare-skills:wrangler"
+        ],
+        "irrelevant": [],
+        "groups_covered": "2/2",
+        "redundant": 0,
+        "loaded_chars": 11485
+      },
+      {
+        "case_id": "m04-threat-model-and-sec",
+        "slice": "multi",
+        "selected": [
+          "openai-curated-skills:security-best-practices",
+          "openai-curated-skills:security-threat-model",
+          "cloudflare-skills:workers-best-practices"
+        ],
+        "irrelevant": [
+          "cloudflare-skills:workers-best-practices"
+        ],
+        "groups_covered": "2/2",
+        "redundant": 0,
+        "loaded_chars": 11795
+      },
+      {
+        "case_id": "m05-plan-and-tdd",
+        "slice": "multi",
+        "selected": [
+          "obra-superpowers:test-driven-development",
+          "obra-superpowers:writing-plans"
+        ],
+        "irrelevant": [],
+        "groups_covered": "2/2",
+        "redundant": 0,
+        "loaded_chars": 11871
+      },
+      {
+        "case_id": "m06-stripe-and-metronome",
+        "slice": "multi",
+        "selected": [
+          "stripe-ai-skills:metronome"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/2",
+        "redundant": 0,
+        "loaded_chars": 11991
+      },
+      {
+        "case_id": "m07-gradio-and-hfmem",
+        "slice": "multi",
+        "selected": [
+          "huggingface-skills:huggingface-vision-trainer",
+          "huggingface-skills:huggingface-gradio"
+        ],
+        "irrelevant": [
+          "huggingface-skills:huggingface-vision-trainer"
+        ],
+        "groups_covered": "1/2",
+        "redundant": 0,
+        "loaded_chars": 11931
+      },
+      {
+        "case_id": "m08-codereview-and-pr",
+        "slice": "multi",
+        "selected": [
+          "getsentry-skills:code-review",
+          "getsentry-skills:pr-writer"
+        ],
+        "irrelevant": [],
+        "groups_covered": "2/2",
+        "redundant": 0,
+        "loaded_chars": 7622
+      },
+      {
+        "case_id": "p01-audio-diarization",
+        "slice": "paraphrase",
+        "selected": [
+          "openai-curated-skills:transcribe"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 2573
+      },
+      {
+        "case_id": "p02-secret-leak-audit",
+        "slice": "paraphrase",
+        "selected": [
+          "getsentry-skills:secret-serialization"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 9793
+      },
+      {
+        "case_id": "p03-core-web-vitals",
+        "slice": "paraphrase",
+        "selected": [
+          "cloudflare-skills:web-perf"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 8277
+      },
+      {
+        "case_id": "p04-vram-estimate",
+        "slice": "paraphrase",
+        "selected": [
+          "huggingface-skills:hf-mem"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 1555
+      },
+      {
+        "case_id": "p05-git-worktree",
+        "slice": "paraphrase",
+        "selected": [
+          "obra-superpowers:using-git-worktrees"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 6558
+      },
+      {
+        "case_id": "p06-arch-diagram",
+        "slice": "paraphrase",
+        "selected": [
+          "openclaw-bundled:diagram-maker"
+        ],
+        "irrelevant": [],
+        "groups_covered": "1/1",
+        "redundant": 0,
+        "loaded_chars": 3572
+      }
+    ],
+    "negative": [
+      {
+        "case_id": "n01-quadratic-math",
+        "selected": [],
+        "loaded_chars": 0
+      },
+      {
+        "case_id": "n02-linked-list",
+        "selected": [],
+        "loaded_chars": 0
+      },
+      {
+        "case_id": "n03-iso-week",
+        "selected": [],
+        "loaded_chars": 0
+      },
+      {
+        "case_id": "n04-tcp-udp",
+        "selected": [],
+        "loaded_chars": 0
+      },
+      {
+        "case_id": "n05-haiku",
+        "selected": [],
+        "loaded_chars": 0
+      },
+      {
+        "case_id": "n06-compound-interest",
+        "selected": [],
+        "loaded_chars": 0
+      },
+      {
+        "case_id": "n07-rust-lru",
+        "selected": [],
+        "loaded_chars": 0
+      },
+      {
+        "case_id": "n08-go-ini",
+        "selected": [],
+        "loaded_chars": 0
+      },
+      {
+        "case_id": "n09-cpp-vector",
+        "selected": [],
+        "loaded_chars": 0
+      },
+      {
+        "case_id": "n10-mortgage-csv",
+        "selected": [],
+        "loaded_chars": 0
+      },
+      {
+        "case_id": "n11-csv-quotes",
+        "selected": [],
+        "loaded_chars": 0
+      },
+      {
+        "case_id": "n12-quicksort-mergesort",
+        "selected": [],
+        "loaded_chars": 0
+      }
+    ]
+  }
+}

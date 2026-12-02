@@ -1,0 +1,287 @@
+{
+  "schema": "openskillmapper.ab_benchmark/v2",
+  "round_label": "r5_v05_auto_neg_t1",
+  "timestamp_utc": "2026-12-02T08:00:45.364526+00:00",
+  "task_id": "neg-algo-scheduler-v1",
+  "task_title": "No-Skill Negative Control: Pure-Python DAG Job Scheduler",
+  "mode": "autonomous",
+  "prompt_sha256": "0167c8d86de6dae4a0d1ebb75c17cdf5b522c073f0b56efa22402945ff2ce089",
+  "valid_comparison": true,
+  "arm_b_usage_class": "unused_mcp",
+  "config": {
+    "model": "claude-haiku-5-5",
+    "provider": "anthropic",
+    "reasoning": "medium",
+    "toolsets": "file,terminal",
+    "max_turns": 12,
+    "run_budget_seconds": 180,
+    "timeout_seconds": 210,
+    "mode": "autonomous",
+    "infra_retries": 1
+  },
+  "arms": {
+    "A_control": {
+      "usage_class": "control_no_mcp",
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": 0,
+        "infra_failure": false,
+        "infra_error": null,
+        "wall_clock_seconds": 63.26,
+        "stream_duration_ms": 62472,
+        "requested_model": "claude-haiku-5-5",
+        "observed_model": "claude-haiku-5-5",
+        "requested_provider": "anthropic",
+        "observed_provider": "anthropic",
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 7,
+        "fallback_active": false,
+        "model_verified": true,
+        "api_calls": 10,
+        "tool_calls": 9,
+        "tool_sequence": [
+          "terminal",
+          "terminal",
+          "write_file",
+          "patch",
+          "patch",
+          "patch",
+          "write_file",
+          "write_file",
+          "terminal"
+        ],
+        "tokens": {
+          "uncached_input": 22,
+          "cache_read": 108515,
+          "cache_write": 12783,
+          "total_input": 121320,
+          "output": 7708,
+          "reasoning": 1419,
+          "total": 129028
+        },
+        "estimated_cost_usd": 0.006539225,
+        "stderr_tail": "Session: local-9ffc307a3ec4979f9861e620981dd6d4d6368024f9e4f7d793f2301aa41f3809\n\nsession_id: local-9ffc307a3ec4979f9861e620981dd6d4d6368024f9e4f7d793f2301aa41f3809",
+        "attempts": 1
+      },
+      "mcp_overhead": {
+        "enabled": false,
+        "spawn_ms": 0.0,
+        "rpc_count": 0,
+        "tool_call_count": 0,
+        "error_count": 0,
+        "total_rpc_latency_ms": 0.0,
+        "total_req_bytes": 0,
+        "total_resp_bytes": 0,
+        "loaded_skill_ids": [],
+        "calls": []
+      },
+      "evaluation": {
+        "task_id": "neg-algo-scheduler-v1",
+        "task_completed": true,
+        "passed_all": true,
+        "passed_checks": 7,
+        "total_checks": 7,
+        "quality_score": 100.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "required_files_exist",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "files_ok=True"
+          },
+          {
+            "name": "output_schedule_exact",
+            "weight": 25.0,
+            "passed": true,
+            "points": 25.0,
+            "detail": "makespan=8 (expected 8)"
+          },
+          {
+            "name": "cycle_detection",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "cycle=True"
+          },
+          {
+            "name": "missing_dep_detection",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "missing=True"
+          },
+          {
+            "name": "oversize_slot_rejection",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "oversize=True"
+          },
+          {
+            "name": "tiebreak_semantics",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "tiebreak=True"
+          },
+          {
+            "name": "unit_tests_pass",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "rc=0"
+          }
+        ]
+      }
+    },
+    "B_openskillmapper_mcp": {
+      "usage_class": "unused_mcp",
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": 0,
+        "infra_failure": false,
+        "infra_error": null,
+        "wall_clock_seconds": 59.308,
+        "stream_duration_ms": 58518,
+        "requested_model": "claude-haiku-5-5",
+        "observed_model": "claude-haiku-5-5",
+        "requested_provider": "anthropic",
+        "observed_provider": "anthropic",
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 4,
+        "fallback_active": false,
+        "model_verified": true,
+        "api_calls": 5,
+        "tool_calls": 7,
+        "tool_sequence": [
+          "terminal",
+          "write_file",
+          "write_file",
+          "write_file",
+          "terminal",
+          "patch",
+          "terminal"
+        ],
+        "tokens": {
+          "uncached_input": 12,
+          "cache_read": 47390,
+          "cache_write": 19782,
+          "total_input": 67184,
+          "output": 9181,
+          "reasoning": 2048,
+          "total": 76365
+        },
+        "estimated_cost_usd": 0.00753835,
+        "stderr_tail": "Session: local-eb5a562a47bc7f7870a6bf7ab29e186e4f3ea3194140d26cc07b94e5239e3441\n\nsession_id: local-eb5a562a47bc7f7870a6bf7ab29e186e4f3ea3194140d26cc07b94e5239e3441",
+        "attempts": 1
+      },
+      "mcp_overhead": {
+        "enabled": true,
+        "spawn_ms": 1.469,
+        "rpc_count": 2,
+        "tool_call_count": 0,
+        "error_count": 0,
+        "total_rpc_latency_ms": 392.567,
+        "total_req_bytes": 259,
+        "total_resp_bytes": 3786,
+        "loaded_skill_ids": [],
+        "calls": [
+          {
+            "method": "initialize",
+            "tool": null,
+            "args_summary": {},
+            "returned_skill_ids": [],
+            "latency_ms": 392.132,
+            "req_bytes": 212,
+            "resp_bytes": 811,
+            "is_error": false
+          },
+          {
+            "method": "tools/list",
+            "tool": null,
+            "args_summary": {},
+            "returned_skill_ids": [],
+            "latency_ms": 0.435,
+            "req_bytes": 47,
+            "resp_bytes": 2975,
+            "is_error": false
+          }
+        ],
+        "expected_skills": [],
+        "irrelevant_skills_loaded": []
+      },
+      "evaluation": {
+        "task_id": "neg-algo-scheduler-v1",
+        "task_completed": true,
+        "passed_all": true,
+        "passed_checks": 7,
+        "total_checks": 7,
+        "quality_score": 100.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "required_files_exist",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "files_ok=True"
+          },
+          {
+            "name": "output_schedule_exact",
+            "weight": 25.0,
+            "passed": true,
+            "points": 25.0,
+            "detail": "makespan=8 (expected 8)"
+          },
+          {
+            "name": "cycle_detection",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "cycle=True"
+          },
+          {
+            "name": "missing_dep_detection",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "missing=True"
+          },
+          {
+            "name": "oversize_slot_rejection",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "oversize=True"
+          },
+          {
+            "name": "tiebreak_semantics",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "tiebreak=True"
+          },
+          {
+            "name": "unit_tests_pass",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "rc=0"
+          }
+        ]
+      }
+    }
+  },
+  "delta_b_minus_a": {
+    "quality_score_delta": 0.0,
+    "passed_checks_delta": 0,
+    "wall_clock_seconds_delta": -3.952,
+    "api_calls_delta": -5,
+    "tool_calls_delta": -2,
+    "total_tokens_delta": -52663,
+    "output_tokens_delta": 1473,
+    "estimated_cost_usd_delta": 0.000999
+  }
+}

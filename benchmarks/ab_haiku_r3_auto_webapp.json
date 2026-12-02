@@ -1,0 +1,294 @@
+{
+  "schema": "openskillmapper.ab_benchmark/v2",
+  "round_label": "haiku_r3_auto_webapp",
+  "timestamp_utc": "2026-12-01T22:36:14.967282+00:00",
+  "task_id": "webapp-security-portal-v1",
+  "task_title": "Responsive Incident Triage Web App (Data + Security + Accessibility + Browser Test)",
+  "mode": "autonomous",
+  "prompt_sha256": "e75876d847cdfd93e3f0b457b05c8cb1a153463f78c26e2f8d37a310201a7df3",
+  "valid_comparison": true,
+  "arm_b_usage_class": "infra_failure",
+  "config": {
+    "model": "claude-haiku-5-5",
+    "provider": "anthropic",
+    "reasoning": "medium",
+    "toolsets": "file,terminal",
+    "max_turns": 18,
+    "run_budget_seconds": 180,
+    "timeout_seconds": 210,
+    "mode": "autonomous",
+    "infra_retries": 1
+  },
+  "arms": {
+    "A_control": {
+      "usage_class": "infra_failure",
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": -124,
+        "infra_failure": false,
+        "infra_error": "subprocess timeout after 210s",
+        "wall_clock_seconds": 210.12,
+        "stream_duration_ms": null,
+        "requested_model": "claude-haiku-5-5",
+        "observed_model": "claude-haiku-5-5",
+        "requested_provider": "anthropic",
+        "observed_provider": "anthropic",
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 2,
+        "fallback_active": false,
+        "model_verified": true,
+        "api_calls": 2,
+        "tool_calls": 3,
+        "tool_sequence": [
+          "terminal",
+          "search_files"
+        ],
+        "tokens": {
+          "uncached_input": 6,
+          "cache_read": 6919,
+          "cache_write": 8621,
+          "total_input": 15546,
+          "output": 808,
+          "reasoning": 234,
+          "total": 16354
+        },
+        "estimated_cost_usd": 0.001551415,
+        "stderr_tail": "Session: local-0b5ca1f0e8f26ffc097fe883674e2df7f271f6dfe541aa091ce6dc592987baa3",
+        "attempts": 1
+      },
+      "mcp_overhead": {
+        "enabled": false,
+        "spawn_ms": 0.0,
+        "rpc_count": 0,
+        "tool_call_count": 0,
+        "error_count": 0,
+        "total_rpc_latency_ms": 0.0,
+        "total_req_bytes": 0,
+        "total_resp_bytes": 0,
+        "loaded_skill_ids": [],
+        "calls": []
+      },
+      "evaluation": {
+        "task_id": "webapp-security-portal-v1",
+        "task_completed": false,
+        "passed_all": false,
+        "passed_checks": 0,
+        "total_checks": 8,
+        "quality_score": 0.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "deliverables_exist",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "summary=False, html=False, css=False, js=False"
+          },
+          {
+            "name": "data_processing_accuracy",
+            "weight": 15.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "missing summary.json"
+          },
+          {
+            "name": "security_csp_and_xss_defense",
+            "weight": 15.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "csp=False, cdn=False, safe_text=False, unsafe_inner=False"
+          },
+          {
+            "name": "accessibility_and_responsive",
+            "weight": 15.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "landmarks=False, skip=False, labels=False, aria_live=False, focus=False, media=False"
+          },
+          {
+            "name": "theme_tech_innovation_palette",
+            "weight": 15.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "#0066ff=False, #00ffff=False, #1e1e1e=False, #ffffff=False"
+          },
+          {
+            "name": "theme_tech_innovation_typography",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "dejavu_sans=False"
+          },
+          {
+            "name": "browser_dom_and_xss_verification",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "app/index.html missing"
+          },
+          {
+            "name": "automated_test_script_passes",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "tests/verify_app.py missing"
+          }
+        ]
+      }
+    },
+    "B_openskillmapper_mcp": {
+      "usage_class": "infra_failure",
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": -124,
+        "infra_failure": false,
+        "infra_error": "subprocess timeout after 210s",
+        "wall_clock_seconds": 210.09,
+        "stream_duration_ms": null,
+        "requested_model": "claude-haiku-5-5",
+        "observed_model": "claude-haiku-5-5",
+        "requested_provider": "anthropic",
+        "observed_provider": "anthropic",
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 3,
+        "fallback_active": false,
+        "model_verified": true,
+        "api_calls": 3,
+        "tool_calls": 4,
+        "tool_sequence": [
+          "terminal",
+          "search_files",
+          "terminal"
+        ],
+        "tokens": {
+          "uncached_input": 8,
+          "cache_read": 17839,
+          "cache_write": 12545,
+          "total_input": 30392,
+          "output": 1185,
+          "reasoning": 317,
+          "total": 31577
+        },
+        "estimated_cost_usd": 0.0023398150000000003,
+        "stderr_tail": "Session: local-64527493af8aea5cf910cd40b8a9efd822bfe515b234fca03bead319e43f09d3",
+        "attempts": 1
+      },
+      "mcp_overhead": {
+        "enabled": true,
+        "spawn_ms": 0.696,
+        "rpc_count": 2,
+        "tool_call_count": 0,
+        "error_count": 0,
+        "total_rpc_latency_ms": 189.973,
+        "total_req_bytes": 258,
+        "total_resp_bytes": 3650,
+        "loaded_skill_ids": [],
+        "calls": [
+          {
+            "method": "initialize",
+            "tool": null,
+            "args_summary": {},
+            "returned_skill_ids": [],
+            "latency_ms": 189.746,
+            "req_bytes": 211,
+            "resp_bytes": 787,
+            "is_error": false
+          },
+          {
+            "method": "tools/list",
+            "tool": null,
+            "args_summary": {},
+            "returned_skill_ids": [],
+            "latency_ms": 0.227,
+            "req_bytes": 47,
+            "resp_bytes": 2863,
+            "is_error": false
+          }
+        ],
+        "expected_skills": [
+          "anthropics-skills:theme-factory",
+          "anthropics-skills:frontend-design",
+          "anthropics-skills:webapp-testing"
+        ],
+        "irrelevant_skills_loaded": []
+      },
+      "evaluation": {
+        "task_id": "webapp-security-portal-v1",
+        "task_completed": false,
+        "passed_all": false,
+        "passed_checks": 0,
+        "total_checks": 8,
+        "quality_score": 0.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "deliverables_exist",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "summary=False, html=False, css=False, js=False"
+          },
+          {
+            "name": "data_processing_accuracy",
+            "weight": 15.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "missing summary.json"
+          },
+          {
+            "name": "security_csp_and_xss_defense",
+            "weight": 15.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "csp=False, cdn=False, safe_text=False, unsafe_inner=False"
+          },
+          {
+            "name": "accessibility_and_responsive",
+            "weight": 15.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "landmarks=False, skip=False, labels=False, aria_live=False, focus=False, media=False"
+          },
+          {
+            "name": "theme_tech_innovation_palette",
+            "weight": 15.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "#0066ff=False, #00ffff=False, #1e1e1e=False, #ffffff=False"
+          },
+          {
+            "name": "theme_tech_innovation_typography",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "dejavu_sans=False"
+          },
+          {
+            "name": "browser_dom_and_xss_verification",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "app/index.html missing"
+          },
+          {
+            "name": "automated_test_script_passes",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "tests/verify_app.py missing"
+          }
+        ]
+      }
+    }
+  },
+  "delta_b_minus_a": {
+    "quality_score_delta": 0.0,
+    "passed_checks_delta": 0,
+    "wall_clock_seconds_delta": -0.03,
+    "api_calls_delta": 1,
+    "tool_calls_delta": 1,
+    "total_tokens_delta": 15223,
+    "output_tokens_delta": 377,
+    "estimated_cost_usd_delta": 0.000788
+  }
+}

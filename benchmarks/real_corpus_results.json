@@ -1,0 +1,47 @@
+{
+  "corpus_size": 63,
+  "queries": 42,
+  "engines": {
+    "Keyword Overlap": {
+      "recall@1": 0.7381,
+      "recall@3": 0.8333,
+      "recall@5": 0.9286,
+      "mrr@5": 0.8056,
+      "ndcg@5": 0.8361,
+      "p50_ms": 36.853
+    },
+    "TF-IDF Word Cosine": {
+      "recall@1": 0.9048,
+      "recall@3": 1.0,
+      "recall@5": 1.0,
+      "mrr@5": 0.9484,
+      "ndcg@5": 0.9617,
+      "p50_ms": 0.079
+    },
+    "SQLite FTS5 (BM25 + Porter)": {
+      "recall@1": 0.881,
+      "recall@3": 0.9524,
+      "recall@5": 0.9762,
+      "mrr@5": 0.9175,
+      "ndcg@5": 0.9321,
+      "p50_ms": 0.156
+    },
+    "OpenSkillMapper Hybrid (index)": {
+      "recall@1": 0.9048,
+      "recall@3": 1.0,
+      "recall@5": 1.0,
+      "mrr@5": 0.9524,
+      "ndcg@5": 0.9649,
+      "p50_ms": 0.216
+    },
+    "OpenSkillMapper Hybrid (verified catalog)": {
+      "recall@1": 0.9048,
+      "recall@3": 1.0,
+      "recall@5": 1.0,
+      "mrr@5": 0.9524,
+      "ndcg@5": 0.9649,
+      "p50_ms": 2.539
+    }
+  },
+  "misses": {}
+}

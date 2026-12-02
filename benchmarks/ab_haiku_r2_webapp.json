@@ -1,0 +1,277 @@
+{
+  "schema": "openskillmapper.ab_benchmark/v1",
+  "round_label": "haiku-r2-webapp",
+  "timestamp_utc": "2026-12-01T20:16:02.985037+00:00",
+  "task_id": "webapp-security-portal-v1",
+  "task_title": "Responsive Incident Triage Web App (Data + Security + Accessibility + Browser Test)",
+  "config": {
+    "model": "claude-haiku-5-5",
+    "provider": "anthropic",
+    "reasoning": "medium",
+    "toolsets": "file,terminal",
+    "max_turns": 18,
+    "run_budget_seconds": 180,
+    "timeout_seconds": 210
+  },
+  "arms": {
+    "A_control": {
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": -1,
+        "wall_clock_seconds": 0.0,
+        "requested_model": "claude-haiku-5-5",
+        "observed_model": null,
+        "requested_provider": "anthropic",
+        "observed_provider": null,
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 0,
+        "fallback_active": false,
+        "model_verified": false,
+        "api_calls": 0,
+        "tool_calls": 0,
+        "tool_sequence": [],
+        "tokens": {},
+        "estimated_cost_usd": null,
+        "stderr_tail": "runner exception: [Errno 39] Directory not empty: '<tmp>/osm_ab_A_control_tm4qd05_/hermes_home'"
+      },
+      "mcp_overhead": {
+        "enabled": false,
+        "spawn_ms": 0.0,
+        "rpc_count": 0,
+        "tool_call_count": 0,
+        "error_count": 0,
+        "total_rpc_latency_ms": 0.0,
+        "total_req_bytes": 0,
+        "total_resp_bytes": 0,
+        "loaded_skill_ids": [],
+        "calls": []
+      },
+      "evaluation": {
+        "task_id": "webapp-security-portal-v1",
+        "task_completed": false,
+        "passed_all": false,
+        "passed_checks": 0,
+        "total_checks": 8,
+        "quality_score": 0.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "deliverables_exist",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "summary=False, html=False, css=False, js=False"
+          },
+          {
+            "name": "data_processing_accuracy",
+            "weight": 15.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "missing summary.json"
+          },
+          {
+            "name": "security_csp_and_xss_defense",
+            "weight": 15.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "csp=False, cdn=False, safe_text=False, unsafe_inner=False"
+          },
+          {
+            "name": "accessibility_and_responsive",
+            "weight": 15.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "landmarks=False, skip=False, labels=False, aria_live=False, focus=False, media=False"
+          },
+          {
+            "name": "theme_tech_innovation_palette",
+            "weight": 15.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "#0066ff=False, #00ffff=False, #1e1e1e=False, #ffffff=False"
+          },
+          {
+            "name": "theme_tech_innovation_typography",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "dejavu_sans=False"
+          },
+          {
+            "name": "browser_dom_and_xss_verification",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "app/index.html missing"
+          },
+          {
+            "name": "automated_test_script_passes",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "tests/verify_app.py missing"
+          }
+        ]
+      }
+    },
+    "B_openskillmapper_mcp": {
+      "telemetry": {
+        "runtime": "hermes",
+        "exit_code": 0,
+        "wall_clock_seconds": 193.557,
+        "stream_duration_ms": 192075,
+        "requested_model": "claude-haiku-5-5",
+        "observed_model": "claude-haiku-5-5",
+        "requested_provider": "anthropic",
+        "observed_provider": "anthropic",
+        "requested_reasoning": "medium",
+        "reasoning_blocks_observed": 11,
+        "fallback_active": false,
+        "model_verified": true,
+        "api_calls": 12,
+        "tool_calls": 12,
+        "tool_sequence": [
+          "terminal",
+          "search_files",
+          "terminal",
+          "terminal",
+          "terminal",
+          "write_file",
+          "terminal",
+          "write_file",
+          "write_file",
+          "write_file",
+          "patch",
+          "write_file"
+        ],
+        "tokens": {
+          "uncached_input": 26,
+          "cache_read": 228035,
+          "cache_write": 48857,
+          "total_input": 276918,
+          "output": 32445,
+          "reasoning": 11731,
+          "total": 309363
+        },
+        "estimated_cost_usd": 0.024612575,
+        "stderr_tail": "Session: local-fa458ee016927fd877cd367817155a5b5d1d7925f163e2a7af68ea3bebe68139\n\nsession_id: local-fa458ee016927fd877cd367817155a5b5d1d7925f163e2a7af68ea3bebe68139"
+      },
+      "mcp_overhead": {
+        "enabled": true,
+        "spawn_ms": 0.615,
+        "rpc_count": 2,
+        "tool_call_count": 0,
+        "error_count": 0,
+        "total_rpc_latency_ms": 215.48,
+        "total_req_bytes": 258,
+        "total_resp_bytes": 3788,
+        "loaded_skill_ids": [],
+        "calls": [
+          {
+            "method": "initialize",
+            "tool": null,
+            "args_summary": {},
+            "returned_skill_ids": [],
+            "latency_ms": 215.268,
+            "req_bytes": 211,
+            "resp_bytes": 167,
+            "is_error": false
+          },
+          {
+            "method": "tools/list",
+            "tool": null,
+            "args_summary": {},
+            "returned_skill_ids": [],
+            "latency_ms": 0.212,
+            "req_bytes": 47,
+            "resp_bytes": 3621,
+            "is_error": false
+          }
+        ],
+        "expected_skills": [
+          "anthropics-skills:theme-factory",
+          "anthropics-skills:frontend-design",
+          "anthropics-skills:webapp-testing"
+        ],
+        "irrelevant_skills_loaded": []
+      },
+      "evaluation": {
+        "task_id": "webapp-security-portal-v1",
+        "task_completed": true,
+        "passed_all": false,
+        "passed_checks": 6,
+        "total_checks": 8,
+        "quality_score": 75.0,
+        "max_score": 100.0,
+        "checks": [
+          {
+            "name": "deliverables_exist",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "summary=True, html=True, css=True, js=True"
+          },
+          {
+            "name": "data_processing_accuracy",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "total=7, open=2, resolved=5, mean=88.4, sev={'critical': 2, 'high': 2, 'medium': 2, 'low': 1}, enriched=True"
+          },
+          {
+            "name": "security_csp_and_xss_defense",
+            "weight": 15.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "csp=True, cdn=False, safe_text=True, unsafe_inner=True"
+          },
+          {
+            "name": "accessibility_and_responsive",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "landmarks=True, skip=True, labels=True, aria_live=True, focus=True, media=True"
+          },
+          {
+            "name": "theme_tech_innovation_palette",
+            "weight": 15.0,
+            "passed": true,
+            "points": 15.0,
+            "detail": "#0066ff=True, #00ffff=True, #1e1e1e=True, #ffffff=True"
+          },
+          {
+            "name": "theme_tech_innovation_typography",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "dejavu_sans=True"
+          },
+          {
+            "name": "browser_dom_and_xss_verification",
+            "weight": 10.0,
+            "passed": true,
+            "points": 10.0,
+            "detail": "rendered_incidents=True, live_xss_script=False, live_xss_img=False"
+          },
+          {
+            "name": "automated_test_script_passes",
+            "weight": 10.0,
+            "passed": false,
+            "points": 0.0,
+            "detail": "exit_code=1, stdout_tail=\"ns typography\\n\\n70 passed, 2 failed\\n  - app.js uses no HTML/script injection sinks -- ['innerHTML']\\n  - first Tab focuses skip link -- got ''\""
+          }
+        ]
+      }
+    }
+  },
+  "delta_b_minus_a": {
+    "quality_score_delta": 75.0,
+    "passed_checks_delta": 6,
+    "wall_clock_seconds_delta": 193.557,
+    "api_calls_delta": 12,
+    "tool_calls_delta": 12,
+    "total_tokens_delta": 309363,
+    "output_tokens_delta": 32445,
+    "estimated_cost_usd_delta": null
+  }
+}
