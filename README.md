@@ -110,48 +110,71 @@ If the client does not inherit your shell PATH, use the absolute path of the ins
 #### Opt in to public discovery on catalog misses
 
 ```bash
+# Policy-gated discovery (recommended in v0.7.1+): discovers unknown public repos
+# subject to trust_policy, license, provenance, integrity and security gates
+openskillmapper mcp --db .openskillmapper/catalog.db \
+  --discovery-config examples/discovery-policy.json --cache-dir .openskillmapper/sources
+
+# Strict repository allowlist mode (v1 schema, still fully supported)
 openskillmapper mcp --db .openskillmapper/catalog.db \
   --discovery-config examples/discovery.json --cache-dir .openskillmapper/sources
 ```
 
 The same flags work with `openskillmapper load`. Omit `--discovery-config` to
-disable online discovery. Review the example before use: `repositories` lists
-GitHub `owner/repo` names whose public HEAD revisions you authorize for automated
-verification. Use `providers` to enable `skills.sh`, `github`, or both. Neither
-provider's search results constitute a trust or license decision.
+disable online discovery. Two config schemas are supported:
+
+- `openskillmapper.discovery/v2` (see `examples/discovery-policy.json`): enables
+  configurable `trust_policy` (`mode`: `"policy"` or `"allowlist"`, `min_installs`,
+  `allowed_repositories`, `allowed_owners`, `blocked_repositories`, `blocked_owners`),
+  `retrieval_methods` (default `["git_archive", "raw", "github_api"]`), and
+  `query_privacy` (`"strict_topics"` or `"sanitized_terms"`). Open-source
+  license and immutable revision gates are required. Keep
+  `require_zero_findings: true` and `max_risk_score: 0` for strict static screening;
+  static screening does not guarantee safety.
+- `openskillmapper.discovery/v1` (see `examples/discovery.json`): explicit
+  `repositories` allowlist with `strict_topics` privacy and GitHub API retrieval.
 
 Only a query-only load with insufficient verified local coverage can start an
-online lookup. It shares the **first matching configured `public_topics` token**
-from the first 8,192 characters, not the full query, local catalog, or credentials.
-Providers can observe that public topic, client IP, and timing; only allow topics
-you are willing to disclose. No topic match means no lookup. Searches and package
-fetches use direct HTTPS without redirects or proxies.
+online lookup. In `strict_topics` mode it shares only configured `public_topics`
+tokens; in opt-in `sanitized_terms` mode it may extract up to two words from
+the query after heuristic filtering. This is NOT a confidentiality guarantee:
+private names or secrets expressed as ordinary words can pass the filter.
+Use `strict_topics` for confidential workloads. Providers can observe the
+transmitted terms, requested public package paths, client IP and timing.
+Searches and package fetches use direct HTTPS without redirects or proxies.
 
-The lookup examines at most 24 results per provider, three approved repositories,
-and four candidate packages per attempt. It resolves GitHub HEAD to a commit and
-tree and fetches only the selected package files and license evidence as Git blobs.
-The package must pass blob integrity, license, provenance, and strict static audit
-checks before it becomes available locally. For query matching, discovered skills
-must also match at least two distinct normalized terms in their name or description
-(one for a single-term query). Normal ranking and token limits still apply. Nothing
-from upstream is executed. See [the discovery benchmark](benchmarks/DISCOVERY.md)
-for fixture results and the limitations observed with live providers.
+To avoid unauthenticated GitHub REST API rate limits, v2 prefers `skills.sh`
+search and `git_archive` (`git ls-remote` + pinned `codeload.github.com` zip)
+before falling back to `raw.githubusercontent.com` or `api.github.com`. HTTP
+metadata responses are cached persistently in SQLite with `ETag` / `Last-Modified`
+conditional revalidation (`304 Not Modified`) and in-session request deduplication.
+When a provider returns HTTP 429 or a GitHub rate-limit 403, a bounded cooldown
+prevents excessive retries without degrading local retrieval.
 
-The attempt targets a 12-second network deadline, with at most 28 requests and
-5 MiB of response bodies (plus one overflow-detection byte). OS DNS and individual
-socket operations can overrun the deadline. `discovery` reports a status, request
-count, response-body bytes, and reason codes when applicable. For example,
-`no_approved_match` means the bounded search did not find a configured repository;
-`github:rate_limited` means retry later; `package:license_rejected` means the
-package did not satisfy the catalog's license policy. Providers can change their
-results, availability, and limits, so discovery can abstain even for valid topics.
+The `raw` method retrieves selected SKILL.md and license files, not a complete
+package tree; it cannot establish that omitted supporting files or nested license
+overrides are safe. For deployments requiring complete package inspection,
+configure `retrieval_methods: ["git_archive", "github_api"]` and omit `raw`.
+Archive and raw retrieval trust HTTPS responses at the pinned revision rather
+than independently reconstructing the Git object tree.
+
+Each inspected repository also populates a lightweight local metadata index
+(`metadata.sqlite` under `--cache-dir/discovery/`) with frontmatter summaries of
+its skills. Subsequent queries check this local index before external search APIs,
+while already admitted packages are reused offline with zero network requests.
+
+The lookup examines at most 24 results per provider, three repositories, and four
+candidate packages per attempt, targeting a 20-second deadline, 24 requests, and
+16 MiB total response bytes (12 MiB max archive, 768 KiB max package, 256 KiB max
+file). Nothing from upstream is executed. See [the discovery benchmark](benchmarks/DISCOVERY.md)
+for comparative v0.6.1 / v0.7.0 / v0.7.1 fixture and live results.
 
 Verified packages and metadata are cached under `discovery/` in `--cache-dir`;
 attempts are suppressed for five minutes on misses or errors and one hour on clean
-success. Complete warm hits do not depend on provider availability. Use a cache
-writable only by the server account. To reset it or recover `package_cache_full_or_damaged`,
-stop all users of that cache and remove its `discovery/` directory. The base
-catalog and lockfile are unchanged.
+success. Complete warm and offline hits do not depend on provider availability.
+Use a cache writable only by the server account. To reset it or recover
+`package_cache_full_or_damaged`, stop all users of that cache and remove its
+`discovery/` directory. The base catalog and lockfile are unchanged.
 
 #### Legacy pinned-source discovery
 
