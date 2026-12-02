@@ -24,7 +24,11 @@ def alive(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z" if Path(f"/proc/{pid}").exists() else True
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z" if Path(f"/proc/{pid}").exists() else True
+    except (FileNotFoundError, ProcessLookupError):
+        # The process may exit between kill(0), exists(), and reading /proc.
+        return False
 
 
 def gone(pid: int) -> bool:
