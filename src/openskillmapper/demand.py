@@ -78,32 +78,24 @@ def _checkout(source: TrustedSource, work: Path, *, previous: str | None,
     return revision
 
 
-class DemandCatalog:
+class SnapshotView:
     """Shared verified snapshots; the baseline catalog is never modified."""
 
-    def __init__(self, config: Path | str, cache_dir: Path | str) -> None:
-        sources = load_trusted_sources(config)
-        if not 0 < len(sources) <= _MAX_SOURCES or len({s.source_id for s in sources}) != len(sources):
-            raise ValueError(f"Demand config needs 1–{_MAX_SOURCES} sources with unique IDs")
-        for source in sources:
-            url = urlparse(source.location.strip())
-            if (source.kind != "git_repo" or source.trust_tier != TrustTier.PINNED_GIT
-                    or url.scheme != "https" or url.port not in {None, 443}
-                    or source.require_manifest_hash):
-                raise ValueError("Demand sources must be approved public HTTPS pinned Git repositories without external manifests")
-        self.sources = sorted(sources, key=lambda source: source.source_id)
-        scope = json.dumps([__version__, [asdict(s) for s in self.sources]], sort_keys=True)
-        digest = hashlib.sha256(scope.encode()).hexdigest()[:24]
-        self.root = Path(cache_dir).expanduser().resolve() / "demand" / digest
-        self._snapshots = self.root / ".catalogs"
+    _online = False
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._snapshots = root / ".catalogs"
         self._view: SkillCatalog | None = None
         self._view_key: tuple | None = None
 
+    def _snapshot_paths(self) -> list[Path]:
+        return sorted(self._snapshots.glob("*.sqlite"))
+
     def local_view(self, base: SkillCatalog) -> SkillCatalog:
         """Read atomically published snapshots without taking the discovery lock."""
-        paths = [self._snapshots / f"{s.source_id}.sqlite" for s in self.sources]
         snapshots = []
-        for path in paths:
+        for path in self._snapshot_paths():
             try:
                 st = path.stat()
             except OSError:
@@ -114,6 +106,7 @@ class DemandCatalog:
             return self._view
         records = {skill.skill_id: skill for skill in base.skills}
         hashes = {skill.provenance.content_sha256 for skill in records.values() if skill.provenance}
+        online_ids = set(base._online_ids)
         complete = True
         changed = False
         for path, *_ in snapshots:
@@ -131,18 +124,45 @@ class DemandCatalog:
                     hashes.discard(held.provenance.content_sha256)
                     records[skill.skill_id] = skill
                     hashes.add(fresh.content_sha256)
+                    if self._online:
+                        online_ids.add(skill.skill_id)
                     changed = True
                 elif (skill.skill_id not in records and skill.provenance
                         and skill.provenance.content_sha256 not in hashes):
                     records[skill.skill_id] = skill
                     hashes.add(skill.provenance.content_sha256)
+                    if self._online:
+                        online_ids.add(skill.skill_id)
         view = base
         if changed or len(records) != len(base.skills):
             view = SkillCatalog(license_policy=base.license_policy, max_risk_score=base.max_risk_score,
                                 embedder=base.index._embedder)
             view.index.add_many(records.values())
+            view._online_ids = frozenset(online_ids)
         self._view, self._view_key = view, key if complete else None
         return view
+
+
+class DemandCatalog(SnapshotView):
+    """Compatibility mode for explicitly configured, pinned full-repository scans."""
+
+    def __init__(self, config: Path | str, cache_dir: Path | str) -> None:
+        sources = load_trusted_sources(config)
+        if not 0 < len(sources) <= _MAX_SOURCES or len({s.source_id for s in sources}) != len(sources):
+            raise ValueError(f"Demand config needs 1–{_MAX_SOURCES} sources with unique IDs")
+        for source in sources:
+            url = urlparse(source.location.strip())
+            if (source.kind != "git_repo" or source.trust_tier != TrustTier.PINNED_GIT
+                    or url.scheme != "https" or url.port not in {None, 443}
+                    or source.require_manifest_hash):
+                raise ValueError("Demand sources must be approved public HTTPS pinned Git repositories without external manifests")
+        self.sources = sorted(sources, key=lambda source: source.source_id)
+        scope = json.dumps([__version__, [asdict(s) for s in self.sources]], sort_keys=True)
+        digest = hashlib.sha256(scope.encode()).hexdigest()[:24]
+        super().__init__(Path(cache_dir).expanduser().resolve() / "demand" / digest)
+
+    def _snapshot_paths(self) -> list[Path]:
+        return [self._snapshots / f"{s.source_id}.sqlite" for s in self.sources]
 
     def expand(self) -> None:
         """Attempt at most one due source; peers serve local results rather than waiting."""

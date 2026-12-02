@@ -107,7 +107,56 @@ For a client that accepts the common MCP server JSON format (use absolute paths)
 If the client does not inherit your shell PATH, use the absolute path of the installed executable. The agent must be configured to call get_skills when specialist guidance is useful; connecting the server does not guarantee autonomous retrieval.
 
 
-#### Opt in to discovery on catalog misses
+#### Opt in to public discovery on catalog misses
+
+```bash
+openskillmapper mcp --db .openskillmapper/catalog.db \
+  --discovery-config examples/discovery.json --cache-dir .openskillmapper/sources
+```
+
+The same flags work with `openskillmapper load`. Omit `--discovery-config` to
+disable online discovery. Review the example before use: `repositories` lists
+GitHub `owner/repo` names whose public HEAD revisions you authorize for automated
+verification. Use `providers` to enable `skills.sh`, `github`, or both. Neither
+provider's search results constitute a trust or license decision.
+
+Only a query-only load with insufficient verified local coverage can start an
+online lookup. It shares the **first matching configured `public_topics` token**
+from the first 8,192 characters, not the full query, local catalog, or credentials.
+Providers can observe that public topic, client IP, and timing; only allow topics
+you are willing to disclose. No topic match means no lookup. Searches and package
+fetches use direct HTTPS without redirects or proxies.
+
+The lookup examines at most 24 results per provider, three approved repositories,
+and four candidate packages per attempt. It resolves GitHub HEAD to a commit and
+tree and fetches only the selected package files and license evidence as Git blobs.
+The package must pass blob integrity, license, provenance, and strict static audit
+checks before it becomes available locally. For query matching, discovered skills
+must also match at least two distinct normalized terms in their name or description
+(one for a single-term query). Normal ranking and token limits still apply. Nothing
+from upstream is executed. See [the discovery benchmark](benchmarks/DISCOVERY.md)
+for fixture results and the limitations observed with live providers.
+
+The attempt targets a 12-second network deadline, with at most 28 requests and
+5 MiB of response bodies (plus one overflow-detection byte). OS DNS and individual
+socket operations can overrun the deadline. `discovery` reports a status, request
+count, response-body bytes, and reason codes when applicable. For example,
+`no_approved_match` means the bounded search did not find a configured repository;
+`github:rate_limited` means retry later; `package:license_rejected` means the
+package did not satisfy the catalog's license policy. Providers can change their
+results, availability, and limits, so discovery can abstain even for valid topics.
+
+Verified packages and metadata are cached under `discovery/` in `--cache-dir`;
+attempts are suppressed for five minutes on misses or errors and one hour on clean
+success. Complete warm hits do not depend on provider availability. Use a cache
+writable only by the server account. To reset it or recover `package_cache_full_or_damaged`,
+stop all users of that cache and remove its `discovery/` directory. The base
+catalog and lockfile are unchanged.
+
+#### Legacy pinned-source discovery
+
+Use this separately from `--discovery-config` when you want to scan preselected
+Git sources rather than query public indexes.
 
 ```bash
 openskillmapper mcp --db .openskillmapper/catalog.db \

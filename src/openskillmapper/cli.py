@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Sequence
 
 from .catalog import SkillCatalog
+from .discovery import OnlineDiscovery
 from .installer import InstallError, uninstall_skills
 from .license_gate import evaluate_license
 from .mcp_server import MCPServer
@@ -157,15 +158,25 @@ def _cmd_compose(args: argparse.Namespace) -> int:
 
 def _cmd_load(args: argparse.Namespace) -> int:
     catalog = SkillCatalog.load_sqlite(args.db)
+    discovery = (OnlineDiscovery(args.discovery_config, args.cache_dir, license_policy=catalog.license_policy)
+                 if args.discovery_config else None)
+    local = discovery.local_view(catalog) if discovery else catalog
     env = RuntimeEnvironment.detect(strict_bins=args.strict_bins, strict_env=args.strict_env)
-    payload = catalog.discover_and_load(
-        args.query,
+    options = dict(
         max_skills=args.max_skills,
         token_budget=args.token_budget,
         min_score=args.min_score,
         env=env,
         auto_load_supporting_files=not args.no_supporting_files,
     )
+    payload = local.discover_and_load(args.query, **options)
+    if (discovery and args.max_skills > 0 and args.token_budget >= 100
+            and (not payload["loaded_skills"] or payload["coverage_ratio"] < 1)):
+        status = discovery.expand(args.query)
+        updated = discovery.local_view(catalog)
+        if updated is not local:
+            payload = updated.discover_and_load(args.query, **options)
+        payload["discovery"] = status
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
@@ -178,6 +189,8 @@ def _cmd_load(args: argparse.Namespace) -> int:
             extras = list((sk.get("loaded_files") or {}).keys())
             extra_note = f", loaded_files={extras}" if extras else ""
             print(f"  {idx}. {sk['skill_id']} (score={sk['score']}, chars={len(sk['content'])}{extra_note})")
+        if "discovery" in payload:
+            print("Discovery: " + json.dumps(payload["discovery"], sort_keys=True))
     return 0
 
 
@@ -410,6 +423,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
         lock_path=args.lockfile,
         cache_dir=args.cache_dir,
         demand_sources_config=args.demand_sources_config,
+        discovery_config=args.discovery_config,
     )
     if args.transport == "http":
         server.serve_http(host=args.http_host, port=args.http_port, endpoint=args.http_path)
@@ -465,6 +479,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ld = sub.add_parser("load", help="Discover, verify, and load relevant skills + matched supporting files in one step.")
     p_ld.add_argument("query", help="Task query.")
     p_ld.add_argument("--db", default=DEFAULT_DB_PATH)
+    p_ld.add_argument("--discovery-config", help="Opt in to query-driven public discovery on coverage misses.")
+    p_ld.add_argument("--cache-dir", default=DEFAULT_CACHE_DIR)
     p_ld.add_argument("--max-skills", type=int, default=3)
     p_ld.add_argument("--token-budget", type=int, default=3000)
     p_ld.add_argument("--min-score", type=float, default=0.30)
@@ -546,7 +562,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_mc.add_argument("--http-port", type=int, default=8765, help="Bind port for Streamable HTTP (default: 8765).")
     p_mc.add_argument("--http-path", default="/mcp", help="HTTP endpoint path (default: /mcp).")
     p_mc.add_argument("--sources-config", help="Optional trusted-sources JSON file to enable on-demand refresh_skills tool.")
-    p_mc.add_argument("--demand-sources-config", help="Opt in to public sources on get_skills coverage misses.")
+    discovery_options = p_mc.add_mutually_exclusive_group()
+    discovery_options.add_argument("--discovery-config", help="Opt in to query-driven public discovery on coverage misses.")
+    discovery_options.add_argument("--demand-sources-config", help="Legacy pinned-source scans on get_skills coverage misses.")
     p_mc.add_argument("--lockfile", help="Optional lockfile path updated when refresh_skills(apply=true) runs.")
     p_mc.add_argument("--cache-dir", default=DEFAULT_CACHE_DIR)
     p_mc.add_argument("--allow-dir", action="append", help="Directory the audit_skill tool may read (repeatable). Without it audit_skill is disabled.")

@@ -14,7 +14,7 @@ from typing import Any, Iterable
 
 from openskillmapper.composer import compose_skills
 from openskillmapper.installer import InstallError, skill_is_intact, verify_skill_files
-from openskillmapper.index import DenseEmbedder, HybridSkillIndex
+from openskillmapper.index import DenseEmbedder, HybridSkillIndex, tokenize
 from openskillmapper.license_gate import evaluate_license
 from openskillmapper.models import (
     CompositionPlan,
@@ -47,16 +47,26 @@ from openskillmapper.security_gate import audit_skill
 class _VerifiedIndex:
     """Search view that re-verifies on-disk integrity of every candidate before returning it."""
 
-    def __init__(self, index: HybridSkillIndex, is_usable: Any) -> None:
+    def __init__(self, index: HybridSkillIndex, is_usable: Any, online_ids: frozenset[str]) -> None:
         self._index = index
         self._is_usable = is_usable
+        self._online_ids = online_ids
 
     def search(self, query: str, *, top_k: int = 8, **kwargs: Any) -> list[MatchResult]:
         total = len(self._index)
         n = max(1, top_k)
+        terms = set(tokenize(query, include_stems=False)) if self._online_ids else set()
         while True:
             results = self._index.search(query, top_k=n, **kwargs)
-            good = [m for m in results if self._is_usable(m.skill)]
+            good = []
+            for match in results:
+                skill = match.skill
+                if skill.skill_id in self._online_ids:
+                    metadata = set(tokenize(f"{skill.name} {skill.description}", include_stems=False))
+                    if len(terms & metadata) < min(2, len(terms)) or not terms:
+                        continue
+                if self._is_usable(skill):
+                    good.append(match)
             if len(good) >= top_k or len(results) < n or n >= total:
                 return good[:top_k]
             n *= 2
@@ -121,6 +131,7 @@ class SkillCatalog:
         self.index = HybridSkillIndex(embedder=embedder)
         self._rejected: list[RejectedSkill] = []
         self._sources: dict[str, TrustedSource] = {}
+        self._online_ids: frozenset[str] = frozenset()
 
     @property
     def skills(self) -> list[SkillRecord]:
@@ -265,7 +276,7 @@ class SkillCatalog:
         )
 
     def _verified_index(self) -> "_VerifiedIndex":
-        return _VerifiedIndex(self.index, self.is_usable)
+        return _VerifiedIndex(self.index, self.is_usable, self._online_ids)
 
     def search(
         self,
@@ -616,7 +627,7 @@ class SkillCatalog:
             min_relative_score=min_relative_score,
             enforce_raw_budget=False,
         )
-        char_budget = max(2000, token_budget * 4)
+        char_budget = max(0, token_budget * 4)
         remaining_chars = char_budget
         loaded_skills: list[dict[str, Any]] = []
         loaded_chars_total = 0

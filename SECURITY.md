@@ -4,12 +4,12 @@
 
 | Version | Supported |
 | --- | --- |
-| `0.6.x` (`main`) | Yes |
-| Earlier versions | Upgrade to `0.6.x` |
+| `0.7.x` (`main`) | Yes |
+| Earlier versions | Upgrade to `0.7.x` |
 
 ## Security Model
 
-OpenSkillMapper is a **local-first, zero-API verification layer** for Agent Skills (`SKILL.md` bundles). Before any skill enters the local catalog or is served over MCP, it passes mandatory deterministic gates:
+OpenSkillMapper is a **local-first verification layer** for Agent Skills (`SKILL.md` bundles). Before any skill enters the local catalog or is served over MCP, it passes mandatory deterministic gates:
 
 1. **Trusted Source Pinning & Host Allowlists (`sources.py`, `catalog.py`)**
    - External Git repositories must be pinned to an explicit 40-character full commit SHA (`pinned_revision`).
@@ -41,6 +41,7 @@ OpenSkillMapper is a **local-first, zero-API verification layer** for Agent Skil
 
 ## Non-Goals & Limitations
 
+- Opt-in online discovery trusts GitHub HTTPS metadata to bind a repository's HEAD to its commit and tree; it does not verify Git signatures. Blob identities and cached SHA-256 file hashes are checked independently. An allowlist is approval to evaluate a repository, not approval to load any file from it. Keep the cache free of untrusted writers and use only public topics suitable for disclosure to configured providers.
 - Static analysis is **not** a security guarantee against novel runtime exploits or arbitrary code executed by an agent outside the audited skill bundle.
 - Always run agents with OS-level sandboxing and least-privilege credentials in addition to OpenSkillMapper's static gates.
 

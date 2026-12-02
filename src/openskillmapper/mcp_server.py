@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 from . import __version__
 from .catalog import SkillCatalog
 from .demand import DemandCatalog
+from .discovery import OnlineDiscovery
 from .license_gate import evaluate_license
 from .models import LicensePolicy, RuntimeEnvironment
 from .parser import parse_skill_dir
@@ -57,6 +58,7 @@ class MCPServer:
         lock_path: Path | str | None = None,
         cache_dir: Path | str = DEFAULT_CACHE_DIR,
         demand_sources_config: Path | str | None = None,
+        discovery_config: Path | str | None = None,
     ) -> None:
         self._base_catalog = catalog
         self.allowed_roots = [Path(r).expanduser().resolve() for r in (allowed_roots or [])]
@@ -65,7 +67,12 @@ class MCPServer:
         self.lock_path = Path(lock_path).expanduser().resolve() if lock_path else None
         self.cache_dir = Path(cache_dir).expanduser().resolve()
         self._lock = threading.RLock()
-        self._demand = DemandCatalog(demand_sources_config, self.cache_dir) if demand_sources_config else None
+        if discovery_config and demand_sources_config:
+            raise ValueError("Choose discovery config or legacy demand sources, not both")
+        self._online = (OnlineDiscovery(discovery_config, self.cache_dir, license_policy=catalog.license_policy)
+                        if discovery_config else None)
+        self._legacy_demand = DemandCatalog(demand_sources_config, self.cache_dir) if demand_sources_config else None
+        self._demand = self._online or self._legacy_demand
 
     @property
     def catalog(self) -> SkillCatalog:
@@ -312,12 +319,19 @@ class MCPServer:
             with self._lock:
                 before = self.catalog
                 result = before.discover_and_load(query, **options)
-            if self._demand and (not result["loaded_skills"] or result["coverage_ratio"] < 1):
-                self._demand.expand()
+            if (self._demand and options["max_skills"] > 0 and options["token_budget"] >= 100
+                    and (not result["loaded_skills"] or result["coverage_ratio"] < 1)):
+                status = None
+                if self._online:
+                    status = self._online.expand(query)
+                elif self._legacy_demand:
+                    self._legacy_demand.expand()
                 with self._lock:
                     after = self.catalog
                     if after is not before:
                         result = after.discover_and_load(query, **options)
+                if status is not None:
+                    result["discovery"] = status
             return result
         with self._lock:
             if name == "get_skills":
