@@ -9,6 +9,7 @@ OpenSkillMapper is a **universal, local-first, MCP-first, Apache-2.0** engine fo
 3. **Mandatory deterministic trust gates**: Every skill is parsed from standard `SKILL.md` bundles, checked against an SPDX license policy, statically audited (`OSM-SEC-*`), pinned by SHA-256 content digests and immutable Git commit SHAs, and re-verified on every read.
 4. **Single-call discovery and verified loading**: `get_skills` combines hybrid search, multi-facet composition, relevance filtering, SHA-256 tamper verification, and automatic matching of supporting files within a token budget in one MCP round trip.
 5. **On-demand discovery of updates**: Trusted Git sources can be checked on demand (`check-updates` / `update` / optional `refresh_skills` MCP tool) with staged verification and automatic rollback.
+6. **Opt-in discovery on misses**: `discovery.py` queries public metadata with one operator-approved topic, materializes selected packages from allowed repositories, and publishes verified SQLite snapshots. The CLI and MCP reuse the same local ranking and loading pipeline.
 
 ## Module Layout
 
