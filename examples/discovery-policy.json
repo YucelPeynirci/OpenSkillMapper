@@ -1,0 +1,19 @@
+{
+  "schema": "openskillmapper.discovery/v2",
+  "providers": ["skills.sh", "github"],
+  "query_privacy": "sanitized_terms",
+  "public_topics": ["cloudflare", "workers", "seo", "godot", "unity"],
+  "retrieval_methods": ["git_archive", "raw", "github_api"],
+  "trust_policy": {
+    "mode": "policy",
+    "allowed_repositories": ["cloudflare/skills"],
+    "allowed_owners": [],
+    "blocked_repositories": [],
+    "blocked_owners": [],
+    "min_installs": 50,
+    "require_open_source_license": true,
+    "require_immutable_revision": true,
+    "require_zero_findings": true,
+    "max_risk_score": 0
+  }
+}
