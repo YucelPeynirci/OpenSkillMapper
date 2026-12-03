@@ -9,18 +9,15 @@ import sqlite3
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from openskillmapper.installer import InstallError, skill_is_intact, verify_skill_files
-from openskillmapper.index import HybridSkillIndex, extract_keywords, parse_queries, tokenize
 from openskillmapper.license_gate import evaluate_license
 from openskillmapper.models import (
     LicenseCategory,
     LicensePolicy,
     LicenseVerdict,
-    MatchResult,
     ProvenanceRecord,
-    RuntimeEnvironment,
     RuntimeRequirements,
     SecurityFinding,
     SecurityReport,
@@ -41,42 +38,10 @@ from openskillmapper.provenance import (
 from openskillmapper.security_gate import audit_skill
 
 
-class _VerifiedIndex:
-    """Search view that re-verifies on-disk integrity of every candidate before returning it."""
-
-    def __init__(self, index: HybridSkillIndex, is_usable: Any, online_ids: frozenset[str]) -> None:
-        self._index = index
-        self._is_usable = is_usable
-        self._online_ids = online_ids
-
-    def search(self, query: str, *, top_k: int = 8, **kwargs: Any) -> list[MatchResult]:
-        total = len(self._index)
-        n = max(1, top_k)
-        while True:
-            results = self._index.search(query, top_k=n, **kwargs)
-            good = []
-            for match in results:
-                skill = match.skill
-                if skill.skill_id in self._online_ids:
-                    metadata = set(tokenize(
-                        f"{skill.name} {skill.description} {' '.join(skill.tags)} {' '.join(skill.triggers)}",
-                        include_stems=True,
-                    ))
-                    exprs = match.matched_queries or (query,)
-                    ok = False
-                    for expr in exprs:
-                        terms = set(extract_keywords(expr))
-                        min_hits = 2 if len(terms) >= 3 else 1
-                        if terms and len(terms & metadata) >= min_hits:
-                            ok = True
-                            break
-                    if not ok:
-                        continue
-                if self._is_usable(skill):
-                    good.append(match)
-            if len(good) >= top_k or len(results) < n or n >= total:
-                return good[:top_k]
-            n *= 2
+class SkillLoadError(ValueError):
+    def __init__(self, code: str, reason: str) -> None:
+        super().__init__(reason)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -134,14 +99,13 @@ class SkillCatalog:
     ) -> None:
         self.license_policy = license_policy or LicensePolicy()
         self.max_risk_score = max_risk_score
-        self.index = HybridSkillIndex()
+        self._skills: dict[str, SkillRecord] = {}
         self._rejected: list[RejectedSkill] = []
         self._sources: dict[str, TrustedSource] = {}
-        self._online_ids: frozenset[str] = frozenset()
 
     @property
     def skills(self) -> list[SkillRecord]:
-        return self.index.all_skills()
+        return list(self._skills.values())
 
     @property
     def rejected(self) -> list[RejectedSkill]:
@@ -190,8 +154,7 @@ class SkillCatalog:
         self._ingest_directory(root, effective, report, manifest_path=manifest_path, prefix_ids=prefix_ids)
 
         if report.accepted:
-            self.index.add_many(report.accepted)
-            self.index.build()
+            self._skills.update((skill.skill_id, skill) for skill in report.accepted)
         return report
 
     def _ingest_directory(
@@ -266,145 +229,35 @@ class SkillCatalog:
                 report.rejected.append(rej)
                 self._rejected.append(rej)
             else:
+                # Release full SKILL.md body from RAM once audited; load_skills reads verified files on demand.
+                skill.body = ""
                 report.accepted.append(skill)
-
-    def is_usable(self, skill: SkillRecord) -> bool:
-        """A skill may be recommended or installed only if it was verified at ingestion
-        (provenance, license, security) AND its files on disk still match those hashes."""
-        return bool(
-            skill.provenance
-            and skill.provenance.verified
-            and skill.license_verdict
-            and skill.license_verdict.allowed
-            and skill.security_report
-            and skill.security_report.passed
-            and skill_is_intact(skill)
-        )
-
-    def _verified_index(self) -> "_VerifiedIndex":
-        return _VerifiedIndex(self.index, self.is_usable, self._online_ids)
-
-    def search(
-        self,
-        query: str,
-        *,
-        top_k: int = 8,
-        env: RuntimeEnvironment | None = None,
-        include_ineligible: bool = False,
-        categories: Iterable[str] | None = None,
-        min_score: float = 0.32,
-    ) -> list[MatchResult]:
-        """Keyword, metadata, and phrase search. Tampered skills are never returned."""
-        return self._verified_index().search(
-            query,
-            top_k=top_k,
-            env=env,
-            include_ineligible=include_ineligible,
-            categories=categories,
-            min_score=min_score,
-        )
 
     DEFAULT_SEARCH_LIMIT = 10
     MAX_SEARCH_LIMIT = 50
     MAX_LOAD_SKILLS = 20
 
-    def search_skills(
-        self,
-        query: str,
-        *,
-        limit: int = DEFAULT_SEARCH_LIMIT,
-        env: RuntimeEnvironment | None = None,
-        categories: Iterable[str] | None = None,
-        min_score: float = 0.32,
-    ) -> dict[str, Any]:
-        """Search comma-separated keywords/phrases and return deduplicated metadata only.
-
-        Does not load SKILL.md bodies and does not apply a token budget.
-        """
-        capped_limit = max(1, min(self.MAX_SEARCH_LIMIT, int(limit)))
-        queries = parse_queries(query)
-        if not queries:
-            return {
-                "query": query,
-                "queries": [],
-                "results": [],
-                "total_results": 0,
-                "limit": capped_limit,
-                "unmatched_queries": [],
-            }
-
-        vindex = self._verified_index()
-        per_query_hits: list[tuple[str, list[MatchResult]]] = []
-        unmatched: list[str] = []
-        fetch_k = max(capped_limit, 8)
-        for expr in queries:
-            hits = vindex.search(
-                expr,
-                top_k=fetch_k,
-                env=env,
-                categories=categories,
-                min_score=min_score,
-            )
-            if hits:
-                per_query_hits.append((expr, hits))
-            else:
-                unmatched.append(expr)
-
-        # Round-robin interleave across matched expressions; deduplicate by skill_id and identical content hash
-        ordered: list[dict[str, Any]] = []
-        by_id: dict[str, int] = {}
-        by_hash: dict[str, int] = {}
-        max_depth = max((len(hits) for _, hits in per_query_hits), default=0)
-        for depth in range(max_depth):
-            for expr, hits in per_query_hits:
-                if depth >= len(hits):
-                    continue
-                match = hits[depth]
-                skill = match.skill
-                sid = skill.skill_id
-                content_hash = skill.provenance.content_sha256 if skill.provenance else ""
-                existing_idx = by_id.get(sid)
-                if existing_idx is None and content_hash:
-                    existing_idx = by_hash.get(content_hash)
-                if existing_idx is not None:
-                    entry = ordered[existing_idx]
-                    if expr not in entry["matched_queries"]:
-                        entry["matched_queries"].append(expr)
-                    rounded = round(match.score, 4)
-                    if rounded > entry["score"]:
-                        entry["score"] = rounded
-                    continue
-                if len(ordered) >= capped_limit:
-                    continue
-                item: dict[str, Any] = {
-                    "skill_id": sid,
-                    "name": skill.name,
-                    "description": skill.description,
-                    "token_estimate": skill.token_estimate,
-                    "source": skill.provenance.source_id if skill.provenance else "unknown",
-                    "license": skill.license_verdict.spdx_id if skill.license_verdict else "UNKNOWN",
-                    "category": skill.category,
-                    "risk_score": skill.security_report.risk_score if skill.security_report else 100,
-                    "supporting_files": sorted(skill.supporting_files),
-                    "score": round(match.score, 4),
-                    "matched_queries": [expr],
-                }
-                if skill.provenance and skill.provenance.pinned_revision:
-                    item["pinned_revision"] = skill.provenance.pinned_revision
-                idx = len(ordered)
-                by_id[sid] = idx
-                if content_hash:
-                    by_hash[content_hash] = idx
-                ordered.append(item)
-
-        return {
-            "query": query,
-            "queries": list(queries),
-            "results": ordered,
-            "total_results": len(ordered),
-            "limit": capped_limit,
-            "unmatched_queries": unmatched,
-        }
+    def search_skills(self, query: str, *, limit: int = DEFAULT_SEARCH_LIMIT) -> dict[str, Any]:
+        """Local metadata fallback: literal case-insensitive substring lookup, no scoring."""
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("query must be a non-empty string")
+        if type(limit) is not int or not 1 <= limit <= self.MAX_SEARCH_LIMIT:
+            raise ValueError("limit must be an integer from 1 to 50")
+        parts = tuple(part.strip().casefold() for part in query.split(",") if part.strip())
+        results = []
+        for skill in sorted(self.skills, key=lambda item: item.skill_id):
+            fields = (skill.skill_id.casefold(), skill.name.casefold(), skill.description.casefold())
+            if not any(part in field for part in parts for field in fields):
+                continue
+            results.append({
+                "skill_id": skill.skill_id, "name": skill.name, "description": skill.description or None,
+                "source": skill.provenance.source_id if skill.provenance else None,
+                "token_estimate": skill.token_estimate or None, "installs": None,
+                "verification": "verified_at_ingestion" if skill.is_verified else "unverified",
+            })
+            if len(results) == limit:
+                break
+        return {"results": results}
 
     @staticmethod
     def _normalize_skill_relpath(relative_path: str) -> str:
@@ -423,9 +276,8 @@ class SkillCatalog:
         key = str(skill_id_or_name or "").strip()
         if not key:
             raise ValueError("skill_id must be a non-empty string")
-        for skill in self.skills:
-            if skill.skill_id == key:
-                return skill
+        if key in self._skills:
+            return self._skills[key]
         exact_name = [s for s in self.skills if s.name == key]
         if len(exact_name) == 1:
             return exact_name[0]
@@ -481,8 +333,13 @@ class SkillCatalog:
         }
 
     def _require_verified_skill_dir(self, skill: SkillRecord) -> Path:
-        if not skill.is_verified or skill.provenance is None:
-            raise PermissionError(f"Skill '{skill.skill_id}' is not verified and cannot be loaded")
+        if not skill.materialized:
+            raise InstallError(f"Skill '{skill.skill_id}' is not cached on disk and must be downloaded before loading")
+        if (not skill.is_verified or skill.provenance is None or not skill.license_verdict
+                or skill.license_verdict.category not in {
+                    LicenseCategory.PERMISSIVE, LicenseCategory.WEAK_COPYLEFT, LicenseCategory.STRONG_COPYLEFT,
+                }):
+            raise PermissionError(f"Skill '{skill.skill_id}' is not verified with an open-source license")
         return verify_skill_files(skill)
 
     def load_skill(
@@ -500,6 +357,11 @@ class SkillCatalog:
         Set include_body=False to fetch only supporting files without repeating SKILL.md.
         """
         skill = self.get_skill(skill_id_or_name)
+        return self._load_skill_record(skill, include_supporting_files=include_supporting_files,
+                                       include_body=include_body, max_chars=max_chars)
+
+    def _load_skill_record(self, skill: SkillRecord, *, include_supporting_files: Iterable[str] | None = None,
+                           include_body: bool = True, max_chars: int | None = None) -> dict[str, Any]:
         src_dir = self._require_verified_skill_dir(skill)
         assert skill.provenance is not None
         file_hashes = skill.provenance.file_hashes
@@ -556,7 +418,9 @@ class SkillCatalog:
         max_chars: int = 24_000,
     ) -> dict[str, Any]:
         """Load a single verified supporting file from a catalog skill (read-only)."""
-        skill = self.get_skill(skill_id_or_name)
+        return self._read_skill_file(self.get_skill(skill_id_or_name), relative_path, offset=offset, max_chars=max_chars)
+
+    def _read_skill_file(self, skill: SkillRecord, relative_path: str, *, offset: int, max_chars: int) -> dict[str, Any]:
         rel = self._normalize_skill_relpath(relative_path)
         src_dir = self._require_verified_skill_dir(skill)
         assert skill.provenance is not None
@@ -572,109 +436,56 @@ class SkillCatalog:
             **entry,
         }
 
+    def read_skill_entry(self, skill: SkillRecord) -> dict[str, Any]:
+        """Return full, original content from a verified skill record."""
+        entry = self._load_skill_record(skill)
+        entry["source"] = entry.pop("source_id")
+        return entry
+
     def load_skills(
         self,
         skill_ids: Sequence[str],
         *,
         token_budget: int | None = None,
-        max_skills: int = MAX_LOAD_SKILLS,
+        resolve_remote: Callable[[str, int | None], dict] | None = None,
     ) -> dict[str, Any]:
-        """Load verified original SKILL.md contents for selected skill IDs in one call.
-
-        Re-verifies SHA-256 tree integrity on disk for every skill (fail-closed on tampering).
-        Never silently truncates or rewrites skill contents. When `token_budget` is provided,
-        skills that do not fit in the remaining budget are skipped and reported in
-        `skipped_budget`. Supporting files are listed for separate on-demand loading.
-        """
+        """Load exact IDs independently; one item's failure cannot abort the batch."""
         if isinstance(skill_ids, (str, bytes)) or not isinstance(skill_ids, Sequence):
             raise ValueError("skill_ids must be a list of skill IDs")
-        cleaned_ids: list[str] = []
-        seen_raw: set[str] = set()
-        for raw in skill_ids:
-            sid = str(raw).strip()
-            if sid and sid not in seen_raw:
-                seen_raw.add(sid)
-                cleaned_ids.append(sid)
-        if not cleaned_ids:
-            raise ValueError("skill_ids must contain at least one non-empty skill ID")
-        if len(cleaned_ids) > max_skills:
-            raise ValueError(f"At most {max_skills} skill_ids may be loaded in one call")
-
-        budget: int | None = None
-        if token_budget is not None:
-            budget = int(token_budget)
-            if budget <= 0:
-                raise ValueError("token_budget must be a positive integer")
-
-        loaded_skills: list[dict[str, Any]] = []
-        skipped_budget: list[dict[str, Any]] = []
-        not_found: list[str] = []
-        seen_resolved: set[str] = set()
-        used_tokens = 0
-
-        for sid in cleaned_ids:
+        if not 1 <= len(skill_ids) <= self.MAX_LOAD_SKILLS or any(not isinstance(sid, str) for sid in skill_ids):
+            raise ValueError(f"provide 1 to {self.MAX_LOAD_SKILLS} string skill IDs")
+        if token_budget is not None and (type(token_budget) is not int or token_budget <= 0):
+            raise ValueError("token_budget must be a positive integer")
+        loaded, failed, skipped, not_found = [], [], [], []
+        used = 0
+        for sid in dict.fromkeys(skill_ids):
+            remaining = None if token_budget is None else token_budget - used
             try:
-                skill = self.get_skill(sid)
-            except KeyError:
-                not_found.append(sid)
-                continue
-            if skill.skill_id in seen_resolved:
-                continue
-            seen_resolved.add(skill.skill_id)
-
-            src_dir = self._require_verified_skill_dir(skill)
-            assert skill.provenance is not None
-            file_hashes = skill.provenance.file_hashes
-            if "SKILL.md" not in file_hashes:
-                raise InstallError(f"Skill '{skill.skill_id}' is missing verified SKILL.md hash")
-
-            skill_md = self._read_verified_text_file(
-                src_dir, "SKILL.md", file_hashes["SKILL.md"], offset=0, max_chars=None
-            )
-            skill_tokens = skill.token_estimate or max(1, (skill_md["total_chars"] + 3) // 4)
-
-            if budget is not None and used_tokens + skill_tokens > budget:
-                skipped_budget.append({
-                    "skill_id": skill.skill_id,
-                    "name": skill.name,
-                    "token_estimate": skill_tokens,
-                    "remaining_budget": max(0, budget - used_tokens),
-                    "reason": "exceeds remaining token_budget",
-                })
-                continue
-
-            supporting_files: list[dict[str, Any]] = []
-            for rel in sorted(file_hashes):
-                if rel == "SKILL.md":
+                skill = self._skills.get(sid)
+                if skill is not None:
+                    entry = self.read_skill_entry(skill)
+                elif resolve_remote is not None:
+                    entry = resolve_remote(sid, remaining)
+                else:
+                    raise SkillLoadError("not_found", "No local skill matches this exact ID.")
+                tokens = entry["token_estimate"]
+                if remaining is not None and tokens > remaining:
+                    skipped.append({"skill_id": sid, "name": entry["name"], "token_estimate": tokens,
+                                    "remaining_budget": remaining, "error_code": "token_budget_exceeded",
+                                    "reason": "The original content exceeds the remaining token budget."})
+                    failed.append({"skill_id": sid, "error_code": skipped[-1]["error_code"], "reason": skipped[-1]["reason"]})
                     continue
-                st = os.lstat(src_dir.joinpath(*rel.split("/")))
-                supporting_files.append({"path": rel, "size_bytes": st.st_size})
-
-            entry: dict[str, Any] = {
-                "skill_id": skill.skill_id,
-                "name": skill.name,
-                "description": skill.description,
-                "source": skill.provenance.source_id,
-                "pinned_revision": skill.provenance.pinned_revision,
-                "license": skill.license_verdict.spdx_id if skill.license_verdict else "UNKNOWN",
-                "risk_score": skill.security_report.risk_score if skill.security_report else 100,
-                "content_sha256": skill.provenance.content_sha256,
-                "skill_md_sha256": skill_md["sha256"],
-                "token_estimate": skill_tokens,
-                "total_chars": skill_md["total_chars"],
-                "content": skill_md["content"],
-                "supporting_files": supporting_files,
-            }
-            loaded_skills.append(entry)
-            used_tokens += skill_tokens
-
-        return {
-            "loaded_skills": loaded_skills,
-            "total_tokens": used_tokens,
-            "token_budget": budget,
-            "skipped_budget": skipped_budget,
-            "not_found": not_found,
-        }
+                loaded.append(entry)
+                used += tokens
+            except SkillLoadError as exc:
+                failed.append({"skill_id": sid, "error_code": exc.code, "reason": str(exc)})
+                if exc.code == "not_found":
+                    not_found.append(sid)
+            except (InstallError, UnsafeTreeError, OSError, ValueError):
+                failed.append({"skill_id": sid, "error_code": "integrity_verification_failed",
+                               "reason": "The package is unverified, unreadable, or differs from its verified hashes."})
+        return {"loaded_skills": loaded, "failed": failed, "not_found": not_found, "skipped_budget": skipped,
+                "total_tokens": used, "token_budget": token_budget}
 
     def stats(self) -> dict[str, Any]:
         """Return summary statistics for the verified catalog."""
@@ -741,7 +552,7 @@ class SkillCatalog:
                         skill.name,
                         skill.category,
                         skill.description,
-                        skill.body,
+                        "",  # Never persist full SKILL.md body in SQLite; load_skills reads verified files from disk.
                         skill.license_verdict.spdx_id if skill.license_verdict else "UNKNOWN",
                         skill.security_report.risk_score if skill.security_report else 100,
                         skill.provenance.content_sha256 if skill.provenance else "",
@@ -765,97 +576,104 @@ class SkillCatalog:
                 tmp_path.unlink()
         return path
 
+    @staticmethod
+    def skill_from_payload(data: dict[str, Any]) -> SkillRecord:
+        """Deserialize a metadata-only SkillRecord (body is never loaded into RAM)."""
+        req_d = data.get("requirements") or {}
+        prov_d = data.get("provenance")
+        lic_d = data.get("license_verdict")
+        sec_d = data.get("security_report")
+
+        prov = (
+            ProvenanceRecord(
+                source_id=prov_d["source_id"],
+                trust_tier=TrustTier(prov_d["trust_tier"]),
+                origin_path=prov_d["origin_path"],
+                content_sha256=prov_d["content_sha256"],
+                file_hashes=prov_d.get("file_hashes", {}),
+                pinned_revision=prov_d.get("pinned_revision"),
+                verified=bool(prov_d.get("verified", True)),
+                verification_note=prov_d.get("verification_note", ""),
+            )
+            if prov_d
+            else None
+        )
+        lic = (
+            LicenseVerdict(
+                spdx_id=lic_d["spdx_id"],
+                category=LicenseCategory(lic_d["category"]),
+                allowed=bool(lic_d["allowed"]),
+                commercial_safe=bool(lic_d["commercial_safe"]),
+                source=lic_d.get("source", "none"),
+                reason=lic_d.get("reason", ""),
+            )
+            if lic_d
+            else None
+        )
+        sec = (
+            SecurityReport(
+                passed=bool(sec_d["passed"]),
+                risk_score=int(sec_d["risk_score"]),
+                findings=tuple(
+                    SecurityFinding(
+                        rule_id=f["rule_id"],
+                        category=f["category"],
+                        severity=Severity(f["severity"]),
+                        file_path=f["file_path"],
+                        line_number=int(f["line_number"]),
+                        snippet=f["snippet"],
+                        description=f["description"],
+                    )
+                    for f in sec_d.get("findings", [])
+                ),
+                scanned_files=tuple(sec_d.get("scanned_files", [])),
+                summary=sec_d.get("summary", ""),
+            )
+            if sec_d
+            else None
+        )
+        return SkillRecord(
+            skill_id=data["skill_id"],
+            name=data["name"],
+            description=data["description"],
+            body="",
+            category=data.get("category", "general"),
+            tags=tuple(data.get("tags", [])),
+            triggers=tuple(data.get("triggers", [])),
+            related_skills=tuple(data.get("related_skills", [])),
+            conflicts_with=tuple(data.get("conflicts_with", [])),
+            capabilities=tuple(data.get("capabilities", [])),
+            token_estimate=int(data.get("token_estimate", 0)),
+            skill_path=data.get("skill_path", ""),
+            supporting_files=tuple(data.get("supporting_files", [])),
+            frontmatter=data.get("frontmatter", {}),
+            requirements=RuntimeRequirements(
+                os_list=tuple(req_d.get("os_list", [])),
+                required_bins=tuple(req_d.get("required_bins", [])),
+                any_bins=tuple(req_d.get("any_bins", [])),
+                required_env=tuple(req_d.get("required_env", [])),
+                required_tools=tuple(req_d.get("required_tools", [])),
+            ),
+            provenance=prov,
+            license_verdict=lic,
+            security_report=sec,
+            materialized=bool(data.get("materialized", True)),
+        )
+
     @classmethod
     def load_sqlite(cls, db_path: Path | str) -> "SkillCatalog":
-        """Load a previously persisted verified catalog from SQLite."""
+        """Load a previously persisted verified catalog from SQLite (metadata only; bodies stay on disk)."""
         path = Path(db_path).expanduser().resolve()
         catalog = cls()
-        conn = sqlite3.connect(str(path))
+        if not path.exists():
+            return catalog
+        conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
         try:
-            rows = conn.execute("SELECT body, payload_json FROM skills").fetchall()
-            for body, payload_json in rows:
+            rows = conn.execute("SELECT payload_json FROM skills").fetchall()
+            for (payload_json,) in rows:
                 data = json.loads(payload_json)
-                req_d = data.get("requirements") or {}
-                prov_d = data.get("provenance")
-                lic_d = data.get("license_verdict")
-                sec_d = data.get("security_report")
-
-                prov = (
-                    ProvenanceRecord(
-                        source_id=prov_d["source_id"],
-                        trust_tier=TrustTier(prov_d["trust_tier"]),
-                        origin_path=prov_d["origin_path"],
-                        content_sha256=prov_d["content_sha256"],
-                        file_hashes=prov_d.get("file_hashes", {}),
-                        pinned_revision=prov_d.get("pinned_revision"),
-                        verified=bool(prov_d.get("verified", True)),
-                        verification_note=prov_d.get("verification_note", ""),
-                    )
-                    if prov_d
-                    else None
-                )
-                lic = (
-                    LicenseVerdict(
-                        spdx_id=lic_d["spdx_id"],
-                        category=LicenseCategory(lic_d["category"]),
-                        allowed=bool(lic_d["allowed"]),
-                        commercial_safe=bool(lic_d["commercial_safe"]),
-                        source=lic_d.get("source", "none"),
-                        reason=lic_d.get("reason", ""),
-                    )
-                    if lic_d
-                    else None
-                )
-                sec = (
-                    SecurityReport(
-                        passed=bool(sec_d["passed"]),
-                        risk_score=int(sec_d["risk_score"]),
-                        findings=tuple(
-                            SecurityFinding(
-                                rule_id=f["rule_id"],
-                                category=f["category"],
-                                severity=Severity(f["severity"]),
-                                file_path=f["file_path"],
-                                line_number=int(f["line_number"]),
-                                snippet=f["snippet"],
-                                description=f["description"],
-                            )
-                            for f in sec_d.get("findings", [])
-                        ),
-                        scanned_files=tuple(sec_d.get("scanned_files", [])),
-                        summary=sec_d.get("summary", ""),
-                    )
-                    if sec_d
-                    else None
-                )
-                skill = SkillRecord(
-                    skill_id=data["skill_id"],
-                    name=data["name"],
-                    description=data["description"],
-                    body=body,
-                    category=data.get("category", "general"),
-                    tags=tuple(data.get("tags", [])),
-                    triggers=tuple(data.get("triggers", [])),
-                    related_skills=tuple(data.get("related_skills", [])),
-                    conflicts_with=tuple(data.get("conflicts_with", [])),
-                    capabilities=tuple(data.get("capabilities", [])),
-                    token_estimate=int(data.get("token_estimate", 0)),
-                    skill_path=data.get("skill_path", ""),
-                    supporting_files=tuple(data.get("supporting_files", [])),
-                    frontmatter=data.get("frontmatter", {}),
-                    requirements=RuntimeRequirements(
-                        os_list=tuple(req_d.get("os_list", [])),
-                        required_bins=tuple(req_d.get("required_bins", [])),
-                        any_bins=tuple(req_d.get("any_bins", [])),
-                        required_env=tuple(req_d.get("required_env", [])),
-                        required_tools=tuple(req_d.get("required_tools", [])),
-                    ),
-                    provenance=prov,
-                    license_verdict=lic,
-                    security_report=sec,
-                )
-                catalog.index.add(skill)
+                skill = cls.skill_from_payload(data)
+                catalog._skills[skill.skill_id] = skill
         finally:
             conn.close()
-        catalog.index.build()
         return catalog

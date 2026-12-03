@@ -1,6 +1,0 @@
-{
-  "schema": "openskillmapper.discovery/v1",
-  "providers": ["skills.sh", "github"],
-  "repositories": ["cloudflare/skills"],
-  "public_topics": ["cloudflare", "workers"]
-}

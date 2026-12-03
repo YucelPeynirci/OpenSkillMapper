@@ -10,7 +10,6 @@ from openskillmapper.catalog import SkillCatalog
 from openskillmapper.models import (
     LicenseCategory,
     LicensePolicy,
-    RuntimeEnvironment,
     TrustedSource,
     TrustTier,
 )
@@ -187,7 +186,7 @@ def test_license_policy_strict_vs_copyleft(tmp_path: Path) -> None:
     assert len(permissive_catalog.ingest_source(source).accepted) == 1
 
 
-def test_hybrid_search_two_stage_load_and_sqlite_roundtrip(tmp_path: Path) -> None:
+def test_local_metadata_search_two_stage_load_and_sqlite_roundtrip(tmp_path: Path) -> None:
     skills_root = tmp_path / "skills"
     _write_skill(
         skills_root,
@@ -265,25 +264,19 @@ Containerize and ship services.
     report = catalog.ingest_source(source)
     assert len(report.accepted) == 4
 
-    # Search with runtime eligibility filter (no docker bin installed)
-    env = RuntimeEnvironment(os_name="linux", available_bins=frozenset({"python3"}), strict_bins=True)
-    docker_hits = catalog.search("deploy kubernetes containers", env=env)
-    assert all(hit.skill.name != "docker-ops" for hit in docker_hits)
-
     # Multi-expression metadata search + batch load
-    sr = catalog.search_skills("playwright browser, game audio sfx", limit=3, env=env)
+    sr = catalog.search_skills("playwright browser, WebAudio sound effects", limit=3)
     selected_names = [r["name"] for r in sr["results"]]
     assert "browser-qa" in selected_names
     assert "audio-qa" in selected_names
     assert "selenium-legacy" not in selected_names
-    assert sr["unmatched_queries"] == []
     loaded = catalog.load_skills([r["skill_id"] for r in sr["results"]])
     assert {s["name"] for s in loaded["loaded_skills"]} >= {"browser-qa", "audio-qa"}
 
-    # Keyword expressions: each is searched independently, and unmatched ones are reported.
-    kw_res = catalog.search_skills("playwright, game audio, kubernetes", limit=3, env=env)
+    # Literal local matching is independent of model, runtime, or extracted terms.
+    kw_res = catalog.search_skills("playwright, audio, kubernetes", limit=3)
     assert {r["name"] for r in kw_res["results"]} >= {"browser-qa", "audio-qa"}
-    assert kw_res["unmatched_queries"] == ["kubernetes"]
+    assert {r["name"] for r in kw_res["results"]} == {"browser-qa", "audio-qa", "docker-ops"}
 
     # Integrity verification passes before tampering, fails after tampering
     integrity = catalog.verify_on_disk_integrity()
@@ -297,5 +290,5 @@ Containerize and ship services.
     catalog.save_sqlite(db_path)
     reloaded = SkillCatalog.load_sqlite(db_path)
     assert len(reloaded.skills) == 4
-    hits = reloaded.search("playwright browser verification")
-    assert hits and hits[0].skill.name == "browser-qa"
+    hits = reloaded.search_skills("playwright browser")["results"]
+    assert hits and hits[0]["name"] == "browser-qa"

@@ -50,13 +50,13 @@ def test_mcp_stdio_protocol_discoverability_and_resources(tmp_path: Path) -> Non
     )
     catalog = SkillCatalog()
     catalog.ingest_source(TrustedSource("local", "local_dir", str(root), TrustTier.VERIFIED_LOCAL), prefix_ids=True)
-    server = MCPServer(catalog)
+    server = MCPServer(catalog, offline=True)
 
     reqs = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search_skills", "arguments": {"query": "optimize postgres indexes"}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search_skills", "arguments": {"query": "PostgreSQL queries"}}},
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "load_skills", "arguments": {"skill_ids": ["local:postgres-tuning"]}}},
         {"jsonrpc": "2.0", "id": 5, "method": "resources/list"},
         {"jsonrpc": "2.0", "id": 6, "method": "resources/read", "params": {"uri": "skill://local:postgres-tuning"}},
@@ -77,14 +77,14 @@ def test_mcp_stdio_protocol_discoverability_and_resources(tmp_path: Path) -> Non
     tools = resps[1]["result"]["tools"]
     tool_names = [t["name"] for t in tools]
     assert tool_names == ["search_skills", "load_skills", "load_skill_file"]
-    assert "postgres-tuning" in tools[0]["description"]
+    assert "skills.sh" in tools[0]["description"]
     assert tools[0]["annotations"]["readOnlyHint"] is True
 
     search_payload = json.loads(resps[2]["result"]["content"][0]["text"])
     assert resps[2]["result"]["isError"] is False
     assert search_payload["results"][0]["skill_id"] == "local:postgres-tuning"
     assert "content" not in search_payload["results"][0]
-    assert "references/indexes.md" in search_payload["results"][0]["supporting_files"]
+    assert "supporting_files" not in search_payload["results"][0]
 
     load_payload = json.loads(resps[3]["result"]["content"][0]["text"])
     assert resps[3]["result"]["isError"] is False
@@ -102,7 +102,7 @@ def test_mcp_streamable_http_transport_and_origin_guard(tmp_path: Path) -> None:
     _create_skill(root, "api-design", "Design clean REST APIs.", "# API Design\nUse plural nouns.")
     catalog = SkillCatalog()
     catalog.ingest_source(TrustedSource("local", "local_dir", str(root), TrustTier.VERIFIED_LOCAL))
-    server = MCPServer(catalog)
+    server = MCPServer(catalog, offline=True)
     httpd = server.make_http_server(host="127.0.0.1", port=0, endpoint="/mcp")
     port = httpd.server_address[1]
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -137,7 +137,7 @@ def test_mcp_streamable_http_transport_and_origin_guard(tmp_path: Path) -> None:
                 "jsonrpc": "2.0",
                 "id": 2,
                 "method": "tools/call",
-                "params": {"name": "search_skills", "arguments": {"query": "REST API design"}},
+                "params": {"name": "search_skills", "arguments": {"query": "api-design"}},
             }).encode(),
             headers={"Content-Type": "application/json", "Mcp-Session-Id": sid},
             method="POST",
@@ -203,7 +203,7 @@ def test_on_demand_discovery_and_refresh_via_mcp_and_cli(tmp_path: Path, capsys:
     assert chk["has_updates"] is True
     assert chk["sources"][0]["latest_revision"] == sha2
 
-    server = MCPServer(cat, sources_config=cfg, db_path=db_path, lock_path=lock_path, cache_dir=cache_dir)
+    server = MCPServer(cat, sources_config=cfg, db_path=db_path, lock_path=lock_path, cache_dir=cache_dir, offline=True)
     assert "refresh_skills" in [t["name"] for t in server.list_tools()]
     dry = server.call_tool("refresh_skills", {"apply": False})
     assert dry["applied"] is False and dry["has_updates"] is True
@@ -213,7 +213,7 @@ def test_on_demand_discovery_and_refresh_via_mcp_and_cli(tmp_path: Path, capsys:
     assert applied["applied"] is True and applied["has_updates"] is True
     assert applied["sources"][0]["new_skills"] == ["skill-two"]
     assert len(server.catalog.skills) == 2
-    searched = server.call_tool("search_skills", {"query": "observability trace"})
+    searched = server.call_tool("search_skills", {"query": "observability"})
     assert any(s["name"] == "skill-two" for s in searched["results"])
     loaded = server.call_tool("load_skills", {"skill_ids": [searched["results"][0]["skill_id"]]})
     assert any(s["name"] == "skill-two" for s in loaded["loaded_skills"])
@@ -229,7 +229,7 @@ def test_cli_end_to_end_universal_workflow(tmp_path: Path, capsys: pytest.Captur
     ingest_out = json.loads(capsys.readouterr().out)
     assert ingest_out["stats"]["total_skills"] == 2
 
-    assert cli_main(["search", "python security", "--db", str(db_path), "--json"]) == 0
+    assert cli_main(["search", "python code", "--offline", "--db", str(db_path), "--json"]) == 0
     search_out = json.loads(capsys.readouterr().out)
     assert search_out["results"][0]["skill_id"] == "python-sec"
     assert "content" not in search_out["results"][0]
