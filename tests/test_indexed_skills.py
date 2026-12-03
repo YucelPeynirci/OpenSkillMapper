@@ -7,6 +7,7 @@ import io
 import json
 from pathlib import Path
 import sqlite3
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
@@ -14,6 +15,7 @@ import pytest
 
 from openskillmapper import discovery
 from openskillmapper.catalog import SkillCatalog
+from openskillmapper.license_gate import _find_license_file
 from openskillmapper.mcp_server import MCPServer
 
 REPO = 'example/skills'
@@ -52,11 +54,15 @@ def upstream(monkeypatch):
     queries = {
         'CSS layout': [hit('alpha', installs=2), hit('alpha'), hit('beta', installs=900), {'id': 'bad'}],
         'SwiftUI': [hit('gamma', description='SwiftUI guide', tokenEstimate=500), hit('beta')],
+        'growth': [hit('gamma', installs=1500), hit('beta', installs=1800), hit('alpha', installs=20)],
+        'rejection': [hit('bad-security', installs=5000), hit('beta', installs=3000), hit('alpha', installs=20)],
+        'retry': [hit('bad-security', installs=6000), hit('alpha', installs=20)],
+        'star growth': [dict(hit('beta'), id='example/other/beta', source='example/other'), hit('alpha')],
     }
     calls = []
 
     def handle(request, timeout):
-        del timeout
+        assert 0 < timeout <= 6
         url = urlsplit(request.full_url)
         calls.append(url)
         if url.netloc == 'skills.sh':
@@ -68,8 +74,10 @@ def upstream(monkeypatch):
             raise HTTPError(request.full_url, 404, 'Not found', Message(), None)
         if url.path == f'/repos/{REPO}':
             return Response(json.dumps(repository).encode())
-        assert url.path.startswith(f'/repos/{REPO}/')
-        rel = url.path.removeprefix(f'/repos/{REPO}/')
+        if url.path == '/repos/example/other':
+            return Response(json.dumps({**repository, 'full_name': 'example/other', 'stargazers_count': 1200}).encode())
+        assert url.path.startswith((f'/repos/{REPO}/', '/repos/example/other/'))
+        rel = url.path.split('/', 4)[4]
         if rel == 'branches/release%2Fmain':
             return Response(json.dumps(head).encode())
         entries = []
@@ -219,12 +227,141 @@ def test_ambiguous_skill_rejected_before_blob_download(tmp_path, upstream):
     assert len(calls) == 3
 
 
-def test_cached_metadata_enriches_without_claiming_verification(tmp_path, upstream):
+def test_verified_metadata_survives_lfu_eviction_and_works_offline(tmp_path, upstream):
     _, calls, _, _ = upstream
-    server = make_server(tmp_path)
-    assert load(server, 'alpha')['loaded_skills']
+    server = make_server(tmp_path, cache_max_skills=1)
+    assert load(server, 'alpha', 'beta')['loaded_skills']
     result = server.call_tool('search_skills', {'query': 'CSS layout'})
     assert result['results'][0]['description'] == 'Guide for alpha.'
     assert result['results'][0]['token_estimate'] > 0
-    assert result['results'][0]['verification'] == 'unverified'
+    assert result['results'][0]['verification'] == 'verified_at_revision'
+    assert result['results'][0]['pinned_revision'] == REV
     assert calls[-1].netloc == 'skills.sh'
+    assert cache_rows(server)['alpha'][0] == 0
+    count = len(calls)
+    offline = make_server(tmp_path, offline=True).call_tool('search_skills', {'query': 'alpha'})
+    assert offline['results'][0] == result['results'][0]
+    assert offline['network']['requests'] == 0 and len(calls) == count
+
+
+def test_install_growth_is_one_full_verification_and_steady_warm_is_free(tmp_path, upstream):
+    packages, calls, _, _ = upstream
+    server = make_server(tmp_path)
+    assert load(server, 'alpha')['loaded_skills']
+    calls.clear()
+    args = {'query': 'growth'}
+    result = server.call_tool('search_skills', args)
+    assert [(row['name'], row['verification']) for row in result['results']] == [
+        ('gamma', 'verified_at_revision'), ('alpha', 'verified_at_revision'), ('Beta', 'unverified'),
+    ]
+    assert result['network']['requests'] == len(calls) == 5
+    assert result['network']['response_bytes'] > 0
+    assert [url.path for url in calls if '/blobs/' in url.path] == [blob_path(packages['skills/gamma/SKILL.md'])]
+    assert {slug: row[:2] for slug, row in cache_rows(server).items()} == {'alpha': (1, 1), 'gamma': (1, 0)}
+    warm = make_server(tmp_path).call_tool('search_skills', args)
+    assert warm['results'] == result['results']
+    assert warm['network'] == {'requests': 0, 'response_bytes': 0, 'cache_hits': 1}
+    assert load(make_server(tmp_path, offline=True), 'gamma')['loaded_skills'] and len(calls) == 5
+
+
+def test_auto_verification_respects_deadline_and_does_not_cache_timeout(tmp_path, upstream, monkeypatch):
+    _, calls, _, _ = upstream
+    server = make_server(tmp_path)
+    assert load(server, 'alpha')['loaded_skills']
+    calls.clear()
+    clock = SimpleNamespace(now=0.0)
+    with monkeypatch.context() as context:
+        original = discovery._Network.get
+        context.setattr(discovery, 'time', SimpleNamespace(monotonic=lambda: clock.now, time=discovery.time.time))
+
+        def deadline_after_repo(net, url, limit, **kwargs):
+            payload = original(net, url, limit, **kwargs)
+            if url == f'{discovery._API}/repos/{REPO}':
+                assert net.deadline == discovery._AUTO_VERIFY_SECONDS
+                clock.now = net.deadline
+            return payload
+
+        context.setattr(discovery._Network, 'get', deadline_after_repo)
+        result = server.call_tool('search_skills', {'query': 'growth'})
+    assert result['results'][0]['verification'] == 'verified_at_revision'
+    assert result['network']['requests'] == len(calls) == 2
+    assert set(cache_rows(server)) == {'alpha'}
+    with sqlite3.connect(server._indexed.root / 'metadata.sqlite') as db:
+        assert db.execute('SELECT count(*) FROM skill_rejections').fetchone() == (0,)
+    assert server.call_tool('search_skills', {'query': 'growth'})['results'][0]['skill_id'] == f'{REPO}/gamma'
+
+
+def test_star_growth_uses_one_canonical_repo_without_install_data(tmp_path, upstream):
+    _, calls, repository, _ = upstream
+    repository['stargazers_count'] = 100
+    server = make_server(tmp_path)
+    assert load(server, 'alpha')['loaded_skills']
+    calls.clear()
+    args = {'query': 'star growth'}
+    result = server.call_tool('search_skills', args)
+    assert [(row['skill_id'], row['stars'], row['installs'], row['verification']) for row in result['results']] == [
+        ('example/other/beta', 1200, None, 'verified_at_revision'),
+        (f'{REPO}/alpha', 100, None, 'verified_at_revision'),
+    ]
+    assert result['network']['requests'] == len(calls) == 5
+    assert all(call.path.startswith('/repos/example/other') for call in calls[1:])
+    assert make_server(tmp_path).call_tool('search_skills', args)['results'] == result['results']
+    assert len(calls) == 5
+
+
+def test_pinned_rejections_survive_restart_and_new_sha_is_checked(tmp_path, upstream):
+    packages, calls, _, head = upstream
+    server = make_server(tmp_path)
+    assert load(server, 'alpha')['loaded_skills']
+    args = {'query': 'rejection'}
+    first = server.call_tool('search_skills', args)
+    rejected = first['results'][1]
+    assert rejected['verification'] == 'rejected_at_revision' and rejected['pinned_revision'] == REV
+    assert rejected['error_code'] == 'security_rejected' and 'MIT' in rejected['reason']
+    assert set(cache_rows(server)) == {'alpha'}
+    replay = make_server(tmp_path).call_tool('search_skills', args)
+    assert replay['results'][0]['skill_id'] == f'{REPO}/beta'
+    assert replay['results'][-1] == rejected
+    assert set(cache_rows(server)) == {'alpha', 'beta'}
+    assert sum(url.path == blob_path(packages['skills/bad-security/SKILL.md']) for url in calls) == 1
+    calls.clear()
+    manual = load(make_server(tmp_path), 'bad-security')['failed'][0]
+    assert manual['reason'] == rejected['reason'] and len(calls) == 2
+    with sqlite3.connect(server._indexed.root / 'metadata.sqlite') as db:
+        assert db.execute('SELECT revision, reason FROM skill_rejections').fetchone() == (REV, rejected['reason'])
+        db.execute('UPDATE skill_rejections SET checked_at = 0')
+    head['commit']['sha'] = 'c' * 40
+    packages['skills/bad-security/SKILL.md'] = markdown('bad-security')
+    refreshed = make_server(tmp_path).call_tool('search_skills', {'query': 'retry'})['results'][0]
+    assert refreshed['verification'] == 'verified_at_revision' and refreshed['pinned_revision'] == 'c' * 40
+    assert 'reason' not in refreshed
+
+
+MIT_TEXT = b'MIT License\nPermission is hereby granted, free of charge.\nThe software is provided "as is".\n'
+
+
+def test_python_testing_patterns_resolves_mit_above_four_directories(tmp_path, upstream):
+    packages, _, _, _ = upstream
+    path = 'plugins/python-development/skills/python-testing-patterns/SKILL.md'
+    packages[path] = markdown('python-testing-patterns').replace(b'license: MIT\r\n', b'')
+    packages['LICENSE'] = MIT_TEXT
+    result = load(make_server(tmp_path), 'python-testing-patterns')
+    assert result['failed'] == []
+    assert result['loaded_skills'][0]['license'] == 'MIT'
+    package = tmp_path / 'repo' / Path(path).parent
+    package.mkdir(parents=True)
+    root = tmp_path / 'repo'
+    outside = tmp_path / 'LICENSE'
+    outside.write_bytes(MIT_TEXT)
+    assert _find_license_file(package, root) == (None, None)
+    (root / 'LICENSE').symlink_to(outside)
+    assert _find_license_file(package, root) == (None, None)
+    assert _find_license_file(tmp_path, root) == (None, None)
+
+
+def test_conflicting_license_reports_both_detected_licenses(tmp_path, upstream):
+    packages, _, _, _ = upstream
+    packages['LICENSE'] = b'Apache License\nVersion 2.0\n'
+    failure = load(make_server(tmp_path), 'alpha')['failed'][0]
+    assert failure['error_code'] == 'license_rejected'
+    assert all(word in failure['reason'] for word in ('MIT', 'Apache-2.0', 'Conflicting LICENSE'))

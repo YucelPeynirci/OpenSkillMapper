@@ -252,7 +252,7 @@ class SkillCatalog:
             results.append({
                 "skill_id": skill.skill_id, "name": skill.name, "description": skill.description or None,
                 "source": skill.provenance.source_id if skill.provenance else None,
-                "token_estimate": skill.token_estimate or None, "installs": None,
+                "token_estimate": skill.token_estimate or None, "installs": None, "stars": None,
                 "verification": "verified_at_ingestion" if skill.is_verified else "unverified",
             })
             if len(results) == limit:

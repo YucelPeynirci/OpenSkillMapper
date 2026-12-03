@@ -44,11 +44,19 @@ _PACKAGE_BYTES = 768 * 1024
 _HTTP_CACHE_MAX_BYTES = 512 * 1024
 _HTTP_CACHE_MAX_ROWS = 256
 _HTTP_CACHE_TTL = 1800
+_AUTO_VERIFY_SECONDS = 4.0
+_POPULARITY_GAPS = {'installs': 1000, 'stars': 500}
 _API = "https://api.github.com"
 
 
 class DiscoveryError(ValueError):
     pass
+
+
+class _PinnedRejection(SkillLoadError):
+    def __init__(self, revision: str, code: str, reason: str) -> None:
+        super().__init__(code, reason)
+        self.revision = revision
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -133,6 +141,28 @@ class _MetadataStore:
             "CREATE INDEX IF NOT EXISTS idx_catalog_skills_lfu "
             "ON catalog_skills (cached, use_count, last_used_seq, cached_at)"
         )
+        self.db.execute(
+            'CREATE TABLE IF NOT EXISTS skill_popularity (skill_id TEXT PRIMARY KEY, installs INTEGER, stars INTEGER)'
+        )
+        self.db.execute(
+            'CREATE TABLE IF NOT EXISTS skill_rejections ('
+            'skill_id TEXT, basis TEXT, revision TEXT, code TEXT, reason TEXT, checked_at REAL, '
+            'PRIMARY KEY (skill_id, basis, revision))'
+        )
+        self.db.execute(
+            'CREATE INDEX IF NOT EXISTS idx_skill_rejections_recent '
+            'ON skill_rejections (skill_id, basis, checked_at DESC)'
+        )
+
+    def record_popularity(self, sid: str, installs: int | None, stars: int | None) -> None:
+        if installs is not None or stars is not None:
+            self.db.execute(
+                'INSERT INTO skill_popularity VALUES (?, ?, ?) ON CONFLICT (skill_id) DO UPDATE SET '
+                'installs = COALESCE(excluded.installs, installs), stars = COALESCE(excluded.stars, stars) '
+                'WHERE (excluded.installs IS NOT NULL AND installs IS NOT excluded.installs) '
+                'OR (excluded.stars IS NOT NULL AND stars IS NOT excluded.stars)',
+                (sid, installs, stars),
+            )
 
     def get_http(self, url: str) -> tuple[str | None, str | None, float, bytes] | None:
         row = self.db.execute(
@@ -313,7 +343,7 @@ class _Network:
         self._memo: dict[str, bytes] = {}
         self.opener = build_opener(ProxyHandler({}), _NoRedirect())
 
-    def get(self, url: str, limit: int, *, raw: bool = False) -> bytes:
+    def get(self, url: str, limit: int, *, raw: bool = False, revalidate: bool = False) -> bytes:
         if url in self._memo:
             data = self._memo[url]
             if len(data) > limit:
@@ -321,10 +351,13 @@ class _Network:
             return data
 
         provider = _provider_for_url(url)
-        cache_ttl = _HTTP_CACHE_TTL
+        # Never persist GitHub trees or package blobs in the HTTP metadata cache.
+        cache_ttl = _HTTP_CACHE_TTL if provider == 'skills.sh' or _REPO.fullmatch(
+            urlsplit(url).path.removeprefix('/repos/'),
+        ) else 0
         cached = self.store.get_http(url) if (self.store and cache_ttl > 0) else None
         now = time.time()
-        if cached and cached[2] > now:
+        if cached and cached[2] > now and not revalidate:
             self.cache_hits += 1
             body = cached[3]
             if len(body) > limit:
@@ -411,9 +444,9 @@ class _Network:
         except (OSError, HTTPException):
             raise DiscoveryError("network_unavailable") from None
 
-    def json(self, url: str, limit: int = 160 * 1024) -> dict:
+    def json(self, url: str, limit: int = 160 * 1024, *, revalidate: bool = False) -> dict:
         try:
-            obj = json.loads(self.get(url, limit))
+            obj = json.loads(self.get(url, limit, revalidate=revalidate))
         except (UnicodeError, ValueError, RecursionError) as exc:
             if isinstance(exc, DiscoveryError):
                 raise
@@ -438,23 +471,42 @@ def _path(value) -> str:
     return value
 
 
-def _tree(net: _Network, repo: str) -> tuple[str, dict[str, dict]]:
+def _count(value) -> int | None:
+    return value if type(value) is int and 0 <= value < 2**63 else None
+
+
+def _policy_key(catalog: SkillCatalog) -> str:
+    return hashlib.sha256(repr(catalog.license_policy).encode()).hexdigest()
+
+
+def _public_repository(repository, repo: str) -> bool:
+    if not isinstance(repository, dict):
+        return False
+    name = repository.get('full_name')
+    return (isinstance(name, str) and name.lower() == repo
+            and repository.get('private') is False and repository.get('visibility') == 'public')
+
+
+def _repository(net: _Network, repo: str) -> dict:
     url = f"{_API}/repos/{repo}"
     try:
-        repository = net.json(url, _METADATA_LIMIT)
+        repository = net.json(url, _METADATA_LIMIT, revalidate=True)
     except DiscoveryError as exc:
         if str(exc) == 'not_found':
             raise DiscoveryError('repository_unavailable') from None
         raise
-    name = repository.get('full_name')
-    if (not isinstance(name, str) or name.lower() != repo
-            or repository.get('private') is not False or repository.get('visibility') != 'public'):
+    if not _public_repository(repository, repo):
         raise DiscoveryError('repository_not_public')
     branch = repository.get('default_branch')
     if (not isinstance(branch, str) or not 1 <= len(branch) <= 255
             or any(part in {'', '.', '..'} for part in branch.split('/'))
             or any(ord(char) < 32 or ord(char) == 127 for char in branch)):
         raise DiscoveryError('invalid_metadata')
+    return repository
+
+
+def _head(net: _Network, repo: str, branch: str) -> tuple[str, str]:
+    url = f'{_API}/repos/{repo}'
     try:
         head = net.json(f"{url}/branches/{quote(branch, safe='')}")
     except DiscoveryError as exc:
@@ -468,7 +520,11 @@ def _tree(net: _Network, repo: str) -> tuple[str, dict[str, dict]]:
         tree = _oid(head['commit']['commit']['tree']['sha'])
     except (KeyError, TypeError):
         raise DiscoveryError('invalid_git_object') from None
-    obj = net.json(f"{url}/git/trees/{tree}?recursive=1", _METADATA_LIMIT)
+    return revision, tree
+
+
+def _tree(net: _Network, repo: str, tree: str) -> dict[str, dict]:
+    obj = net.json(f"{_API}/repos/{repo}/git/trees/{tree}?recursive=1", _METADATA_LIMIT)
     if obj.get("truncated") is not False or not isinstance(obj.get("tree"), list):
         raise DiscoveryError("incomplete_git_tree")
     if obj.get("sha") != tree:
@@ -478,7 +534,7 @@ def _tree(net: _Network, repo: str) -> tuple[str, dict[str, dict]]:
         if not isinstance(row, dict) or not isinstance(row.get("path"), str) or row["path"] in entries:
             raise DiscoveryError("invalid_git_object")
         entries[row["path"]] = row
-    return revision, entries
+    return entries
 
 
 def _files(entries: dict, skill: str) -> list[tuple[str, int, str]]:
@@ -590,20 +646,15 @@ class IndexedSkills:
                         key = f'{repo}/{slug}'
                         if key in group:
                             continue
-                        row = db.execute(
-                            'SELECT description, token_estimate FROM catalog_skills WHERE skill_id = ? AND repo = ?',
-                            (key, repo),
-                        ).fetchone()
                         description = hit.get('description')
                         name = hit.get('name')
-                        tokens = hit.get('tokenEstimate')
-                        installs = hit.get('installs')
+                        tokens = _count(hit.get('tokenEstimate'))
                         group[key] = {
                             'skill_id': sid, 'name': name if isinstance(name, str) else None,
                             'source': hit['source'], 'verification': 'unverified',
-                            'description': description if isinstance(description, str) else (row[0] if row else None),
-                            'token_estimate': tokens if type(tokens) is int and tokens > 0 else (row[1] if row else None),
-                            'installs': installs if type(installs) is int and installs >= 0 else None,
+                            'description': description if isinstance(description, str) else None,
+                            'token_estimate': tokens or None, 'installs': _count(hit.get('installs')),
+                            'stars': _count(hit.get('stars')),
                         }
         results: dict[str, dict] = {}
         for rank in zip_longest(*(group.items() for group in groups)):
@@ -612,14 +663,136 @@ class IndexedSkills:
                     key, item = candidate
                     results.setdefault(key, item)
         for item in catalog.search_skills(query, limit=limit)['results']:
-            results.setdefault(item['skill_id'].lower(), item)
-        return {'results': list(results.values())[:limit], 'errors': errors,
+            results[item['skill_id'].lower()] = item
+        with self._lock, self._store() as db:
+            store = _MetadataStore(db)
+            verified, recent = self._search_catalog(store, results, parts, limit, _policy_key(catalog))
+            if not self.offline and not store.is_rate_limited('github'):
+                net = self._auto_verify(store, catalog, results, verified, recent)
+                if net is not None:
+                    requests += net.requests
+                    received += net.bytes
+                    cache_hits += net.cache_hits + net.revalidated_hits
+        ordered = [item for key, item in results.items() if key in verified]
+        ordered.extend(item for key, item in results.items() if key not in verified)
+        return {'results': ordered[:limit], 'errors': errors,
                 'network': {'requests': requests, 'response_bytes': received, 'cache_hits': cache_hits}}
 
+    def _search_catalog(self, store, results, parts, limit, basis):
+        verified = {key for key, item in results.items() if item['verification'] == 'verified_at_ingestion'}
+        remote_ids = tuple(key for key, item in results.items() if item['verification'] == 'unverified')
+        sql = ('SELECT c.skill_id, c.repo, c.name, c.description, c.token_estimate, c.revision, '
+               'p.installs, p.stars FROM catalog_skills c LEFT JOIN skill_popularity p USING (skill_id) '
+               'WHERE c.basis = ? AND ')
+        rows = {}
+        if remote_ids:
+            ids = ','.join('?' for _ in remote_ids)
+            rows.update((row[0], row) for row in store.db.execute(
+                sql + f'c.skill_id IN ({ids})', (basis, *remote_ids),
+            ))
+        literal = ' OR '.join('instr(lower(c.skill_id), ?) OR instr(lower(c.name), ?) '
+                              'OR instr(lower(c.description), ?)' for _ in parts)
+        args = tuple(part.lower() for part in parts for _ in range(3))
+        for row in store.db.execute(sql + f'({literal}) ORDER BY c.skill_id LIMIT ?', (basis, *args, limit)):
+            rows.setdefault(row[0], row)
+        with store.db:
+            for key, (_, repo, name, description, tokens, revision, installs, stars) in rows.items():
+                if key in verified:
+                    continue
+                result = results.setdefault(key, {'skill_id': key, 'source': repo})
+                current_installs = result.get('installs')
+                store.record_popularity(key, current_installs, None)
+                result.update(name=name, description=description or result.get('description'),
+                              token_estimate=tokens or result.get('token_estimate'),
+                              installs=installs if current_installs is None else current_installs,
+                              stars=stars if stars is not None else result.get('stars'),
+                              verification='verified_at_revision', pinned_revision=revision)
+                verified.add(key)
+        recent = set()
+        for key in remote_ids:
+            if key in verified:
+                continue
+            rejection = store.db.execute(
+                'SELECT revision, code, reason, checked_at FROM skill_rejections '
+                'WHERE skill_id = ? AND basis = ? ORDER BY checked_at DESC LIMIT 1', (key, basis),
+            ).fetchone()
+            if rejection:
+                revision, code, reason, checked_at = rejection
+                results[key].update(verification='rejected_at_revision', pinned_revision=revision,
+                                    error_code=code, reason=reason)
+                if checked_at + _HTTP_CACHE_TTL > time.time():
+                    recent.add(key)
+        return verified, recent
+
+    def _auto_verify(self, store, catalog, results, verified, recent):
+        best = {metric: max((results[key][metric] for key in verified if results[key][metric] is not None),
+                            default=None) for metric in _POPULARITY_GAPS}
+
+        def exceeds(metric, value):
+            baseline = best[metric]
+            return baseline is not None and value is not None and value >= max(
+                2 * baseline, baseline + _POPULARITY_GAPS[metric],
+            )
+
+        repo_stars = {results[key]['source'].lower(): results[key]['stars'] for key in verified
+                      if results[key]['source'] and results[key]['stars'] is not None}
+        candidate = probe = None
+        for key, item in results.items():
+            if key in verified or not _provider_id(key):
+                continue
+            repo = key.rsplit('/', 1)[0]
+            if item['stars'] is None:
+                item['stars'] = repo_stars.get(repo)
+                if item['stars'] is None and best['stars'] is not None:
+                    cached = store.get_http(f'{_API}/repos/{repo}')
+                    if cached and cached[2] > time.time():
+                        try:
+                            repository = json.loads(cached[3])
+                            if _public_repository(repository, repo):
+                                item['stars'] = _count(repository.get('stargazers_count'))
+                        except (ValueError, RecursionError):
+                            pass
+                    elif probe is None and key not in recent:
+                        probe = key
+            if key not in recent and candidate is None and any(exceeds(metric, item[metric]) for metric in best):
+                candidate = key
+        key = candidate or probe
+        if key is None:
+            return None
+        item = results[key]
+        repo, slug = key.rsplit('/', 1)
+        net = _Network(store, deadline_seconds=_AUTO_VERIFY_SECONDS)
+        try:
+            with store.db:
+                repository = _repository(net, repo)
+            stars = _count(repository.get('stargazers_count'))
+            if stars is not None:
+                item['stars'] = stars
+            if not (exceeds('installs', item['installs']) or exceeds('stars', item['stars'])):
+                return net
+            skill = self._read_or_fetch(store, repo, slug, catalog, frozenset(), net=net,
+                                        repository=repository, installs=item['installs'])
+        except _PinnedRejection as exc:
+            item.update(verification='rejected_at_revision', pinned_revision=exc.revision,
+                        error_code=exc.code, reason=str(exc))
+        except (DiscoveryError, OSError, sqlite3.Error, ValueError):
+            # Opportunistic verification must not take provider results away.
+            store.db.commit()  # Retain a GitHub cooldown, if one was recorded.
+        else:
+            assert skill.provenance is not None
+            item.update(verification='verified_at_revision', pinned_revision=skill.provenance.pinned_revision,
+                        name=skill.name, description=skill.description or item['description'],
+                        token_estimate=skill.token_estimate)
+            for field in ('error_code', 'reason'):
+                item.pop(field, None)
+            verified.add(key)
+        return net
+
     def _read_or_fetch(self, store: _MetadataStore, repo: str, slug: str,
-                       catalog: SkillCatalog, protected: frozenset[str]) -> SkillRecord:
+                       catalog: SkillCatalog, protected: frozenset[str], *, net: _Network | None = None,
+                       repository: dict | None = None, installs: int | None = None) -> SkillRecord:
         sid = f'{repo}/{slug}'
-        policy_key = hashlib.sha256(repr(catalog.license_policy).encode()).hexdigest()
+        policy_key = _policy_key(catalog)
         row = store.db.execute(
             'SELECT revision, skill_path, cache_dir, payload_json, basis FROM catalog_skills WHERE skill_id = ?', (sid,),
         ).fetchone()
@@ -634,8 +807,36 @@ class IndexedSkills:
                 return cached
         if self.offline:
             raise DiscoveryError('offline_cache_miss')
-        net = _Network()
-        revision, entries = _tree(net, repo)
+        net = net or _Network()
+        repository = repository if repository is not None else _repository(net, repo)
+        revision, tree = _head(net, repo, repository['default_branch'])
+        identity = (sid, policy_key, revision)
+        rejected = store.db.execute(
+            'SELECT code, reason FROM skill_rejections WHERE skill_id = ? AND basis = ? AND revision = ?', identity,
+        ).fetchone()
+        if rejected:
+            with store.db:
+                store.db.execute('UPDATE skill_rejections SET checked_at = ? '
+                                 'WHERE skill_id = ? AND basis = ? AND revision = ?', (time.time(), *identity))
+            raise _PinnedRejection(revision, *rejected)
+        try:
+            return self._fetch_package(store, repo, slug, catalog, protected, net=net, revision=revision,
+                                       tree=tree, policy_key=policy_key, row=row, installs=installs,
+                                       stars=_count(repository.get('stargazers_count')))
+        except (DiscoveryError, SkillLoadError) as exc:
+            code = exc.code if isinstance(exc, SkillLoadError) else str(exc)
+            if code not in _PINNED_REJECTIONS:
+                raise
+            reason = str(exc) if isinstance(exc, SkillLoadError) else _REJECTION_REASONS[code]
+            with store.db:
+                store.db.execute('INSERT OR REPLACE INTO skill_rejections VALUES (?, ?, ?, ?, ?, ?)',
+                                 (*identity, code, reason, time.time()))
+            raise _PinnedRejection(revision, code, reason) from exc
+
+    def _fetch_package(self, store, repo, slug, catalog, protected, *, net, revision, tree, policy_key,
+                       row, installs, stars):
+        sid = f'{repo}/{slug}'
+        entries = _tree(net, repo, tree)
         candidates = sorted(path for path in entries if (
             path.endswith(f'/{slug}/SKILL.md') or path == f'{slug}/SKILL.md'
         ))
@@ -696,6 +897,7 @@ class IndexedSkills:
                         cache_dir=str(target), disk_bytes=size_on_disk, max_skills=self.cache_max_skills,
                         max_bytes=self.cache_max_bytes, protected_ids=protected,
                     )
+                    store.record_popularity(sid, installs, stars)
             except BaseException:
                 shutil.rmtree(target, ignore_errors=True)
                 raise
@@ -777,10 +979,13 @@ class IndexedSkills:
 
 def _verify_package(skill: SkillRecord, catalog: SkillCatalog, *, license_root: Path) -> None:
     verdict = evaluate_license(skill, policy=catalog.license_policy, source_root=license_root)
-    if not verdict.allowed or verdict.category not in {
+    if not verdict.allowed:
+        raise SkillLoadError('license_rejected', f'Detected license: {verdict.spdx_id[:120]}. {verdict.reason}.')
+    if verdict.category not in {
         LicenseCategory.PERMISSIVE, LicenseCategory.WEAK_COPYLEFT, LicenseCategory.STRONG_COPYLEFT,
     }:
-        raise DiscoveryError('license_rejected')
+        raise SkillLoadError('license_rejected', f'Detected license: {verdict.spdx_id[:120]}. '
+                             'Indexed packages require a recognized open-source license.')
     # A recognized contradictory license file must not be overridden by a frontmatter label.
     for parent in (Path(skill.skill_path), *Path(skill.skill_path).parents):
         if not parent.is_relative_to(license_root):
@@ -790,18 +995,27 @@ def _verify_package(skill: SkillRecord, catalog: SkillCatalog, *, license_root: 
             if candidate.is_file():
                 detected = _detect_license_from_text(candidate.read_text(encoding='utf-8', errors='replace'))
                 if detected and detected != verdict.spdx_id:
-                    raise DiscoveryError('license_rejected')
+                    raise SkillLoadError('license_rejected', f'Detected license: {verdict.spdx_id}. '
+                                         f'Conflicting {candidate.name} declares {detected}.')
         if parent == license_root:
             break
     report = audit_skill(skill, max_risk_score=0)
     if not report.passed or report.findings:
         rules = ', '.join(sorted({finding.rule_id for finding in report.findings})[:5])
-        reason = 'The package did not pass the static security audit.'
+        reason = f'Detected license: {verdict.spdx_id}. The package did not pass the static security audit.'
         if rules:
             reason += f' Rules: {rules}.'
         raise SkillLoadError('security_rejected', reason)
     skill.license_verdict = verdict
     skill.security_report = report
+
+
+# Cache only deterministic package failures at a pinned commit. Transport, hash
+# mismatches from upstream, malformed provider replies and local capacity can recover.
+_PINNED_REJECTIONS = frozenset({
+    'license_rejected', 'security_rejected', 'unsafe_package_path', 'unsafe_package_file',
+    'nested_or_invalid_package', 'package_quota', 'skill_not_at_pinned_revision', 'ambiguous_skill_path',
+})
 
 
 _REJECTION_REASONS = {

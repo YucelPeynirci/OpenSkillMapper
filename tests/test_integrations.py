@@ -146,7 +146,10 @@ def test_mcp_streamable_http_transport_and_origin_guard(tmp_path: Path) -> None:
             assert resp.status == 200
             data = json.loads(resp.read().decode())
             payload = json.loads(data["result"]["content"][0]["text"])
+            assert payload == server.call_tool("search_skills", {"query": "api-design"})
             assert payload["results"][0]["name"] == "api-design"
+            assert payload["results"][0]["verification"] == "verified_at_ingestion"
+            assert payload["results"][0]["stars"] is None
 
         bad_origin = urllib.request.Request(
             url,

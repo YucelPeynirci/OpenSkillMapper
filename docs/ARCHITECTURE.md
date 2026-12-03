@@ -4,7 +4,11 @@ OpenSkillMapper shares a standard-library core between its MCP `stdio` / Streama
 
 ## Search path
 
-`IndexedSkills.search` treats commas as separators and trims surrounding whitespace. It forwards each distinct expression to the public skills.sh search endpoint (up to eight expressions), caches bounded HTTP metadata responses in SQLite with a 30-minute TTL and conditional revalidation, and respects upstream rate-limit cooldowns. It does not contact package repositories, read skill trees, or run the security and license gates. It preserves each provider list's order and merges round-robin, deduplicating by source and ID. Same-ID cached metadata can fill a missing description or token estimate; it does not certify the provider hit. Locally ingested metadata is a final literal substring fallback. Provider errors are included per query.
+`IndexedSkills.search` forwards up to eight distinct, trimmed expressions to skills.sh. Bounded HTTP metadata has a 30-minute TTL, conditional revalidation, and rate-limit cooldowns. Provider order is merged round-robin and deduplicated, then stably partitioned: verified provider hits and verified literal catalog matches before the remaining provider hits. There is no relevance score. Provider errors are included per expression.
+
+The first eligible candidate in provider order may enter the same pinned verifier as an explicit load. Eligibility compares the best known comparable verified metric: at least twice the baseline and an absolute lead of 1,000 installs or 500 stars. When no candidate is known to qualify, one GitHub repository lookup can discover missing stars against an available baseline. This is one candidate per entire query, with a separate four-second upstream deadline and the existing request, byte, and package limits. Successful verification adds catalog metadata and LFU bytes without counting as a load. A fresh or changed catalog may grow on subsequent queries; once no candidate or star lookup is due, cached searches need no network.
+
+Deterministic rejections are keyed by canonical skill ID, license policy and pinned SHA. Search suppresses reconsideration for 30 minutes after observing a rejected head; when due, it can resolve the head again without fetching the tree or auditing an already rejected SHA. Explicit loads resolve the head on a cache miss and consult the same rejection ledger. Transient network errors and local capacity failures do not become commit rejections.
 
 ## Load path
 

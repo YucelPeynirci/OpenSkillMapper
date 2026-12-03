@@ -16,6 +16,7 @@ from time import perf_counter
 QUERIES = ('CSS', 'SwiftUI', 'Playwright', 'PostgreSQL', 'accessibility audit', 'CSS, SwiftUI, Playwright, PostgreSQL')
 LOAD_CASES = {
     'mattpocock/skills/tdd': None,
+    'wshobson/agents/python-testing-patterns': None,
     'squirrelscan/skills/accessibility-audit': 'security_rejected',
     'microsoft/playwright-cli/playwright-cli': None,
     'currents-dev/playwright-best-practices-skill/playwright-best-practices': 'package_quota',
@@ -129,7 +130,32 @@ def measure(args):
         for repeated, net in ((warm, warm_net), (replay, replay_net)):
             assert repeated['loaded_skills'] == cold['loaded_skills'] and not repeated['failed']
             assert net == {'requests': 0, 'response_bytes': 0}
+    with TemporaryDirectory(prefix='osm-growth-') as temp:
+        cache = Path(temp)
+        params = {'query': 'tdd, python-testing-patterns', 'limit': 1}
+        candidate, seed = 'mattpocock/skills/tdd', 'wshobson/agents/python-testing-patterns'
+        with connect(args.cli, cache) as call:
+            baseline_ms, baseline = call('search_skills', params)
+            assert baseline['results'][0]['skill_id'] == candidate
+            assert baseline['results'][0]['verification'] == 'unverified'
+            _, seeded = call('load_skills', {'skill_ids': [seed]})
+            assert seeded['loaded_skills'][0]['license'] == 'MIT'
+            growth_ms, growth = call('search_skills', params)
+            assert growth['results'][0]['skill_id'] == candidate
+            assert growth['results'][0]['verification'] == 'verified_at_revision'
+            assert growth['network']['requests'] > 0
+            assert growth['network']['response_bytes'] > 0
+            growth_warm_ms, growth_warm = call('search_skills', params)
+            assert growth_warm['results'] == growth['results']
+            assert growth_warm['network']['requests'] == growth_warm['network']['response_bytes'] == 0
+        with connect(args.cli, cache, offline=True) as call:
+            _, stored = call('load_skills', {'skill_ids': [candidate]})
+            assert stored['loaded_skills'][0]['pinned_revision'] == growth['results'][0]['pinned_revision']
     return {
+        'growth': {'baseline_ms': baseline_ms, 'baseline_network': baseline['network'],
+                   'growth_ms': growth_ms, 'growth_network': growth['network'],
+                   'warm_ms': growth_warm_ms, 'warm_network': growth_warm['network'],
+                   'candidate': growth['results'][0], 'seed_revision': seeded['loaded_skills'][0]['pinned_revision']},
         'search': {query: {'median_cold_ms': median(row['cold_ms'] for row in rows),
                            'median_warm_ms': median(row['warm_ms'] for row in rows), 'runs': rows}
                    for query, rows in measurements.items()},
