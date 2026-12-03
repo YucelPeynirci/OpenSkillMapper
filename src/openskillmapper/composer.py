@@ -6,8 +6,6 @@ import re
 from openskillmapper.index import HybridSkillIndex, capability_terms, tokenize
 from openskillmapper.models import CompositionPlan, MatchResult, RuntimeEnvironment, SkillRecord
 
-_FACET_COVERED_RATIO = 0.65
-
 # Split compound tasks only on clause boundaries (not prepositions like 'with').
 _FACET_SPLIT_RE = re.compile(
     r"\s*(?:,|;|\band\b|\bplus\b|\bthen\b|\b&\b|\bas\s+well\s+as\b)\s*",
@@ -121,7 +119,7 @@ def compose_skills(
         rel_floor = top_score * max(0.0, min_relative_score)
         filtered: dict[str, MatchResult] = {}
         for sid, cand in candidate_map.items():
-            if cand.score < min_score:
+            if cand.score < min_score or not index.covered_capability_terms(sid, all_cap_terms):
                 continue
             if cand.score < rel_floor and not facet_hits.get(sid):
                 continue
@@ -264,10 +262,8 @@ def compose_skills(
         for m in selected:
             sat |= index.covered_capability_terms(m.skill.skill_id, req)
         ratio = len(sat) / len(req)
-        if ratio >= _FACET_COVERED_RATIO:
-            facet_scores.append(1.0)
-        else:
-            facet_scores.append(ratio)
+        facet_scores.append(ratio)
+        if ratio < 1.0:
             uncovered_list.append(facet)
 
     coverage_ratio = sum(facet_scores) / len(facets) if facets else 0.0

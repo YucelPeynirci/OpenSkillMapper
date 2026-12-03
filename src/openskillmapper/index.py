@@ -299,7 +299,7 @@ class HybridSkillIndex:
         return list(self._skills.values())
 
     def covered_capability_terms(self, skill_id: str, terms: Iterable[str]) -> set[str]:
-        """Return the subset of capability terms satisfied by skill_id (exact, stem, or synonym)."""
+        """Count concrete lexical evidence; related retrieval terms do not prove coverage."""
         if self._dirty:
             self.build()
         doc = self._docs.get(skill_id)
@@ -311,7 +311,6 @@ class HybridSkillIndex:
             if (
                 tok in doc_terms
                 or _stem(tok) in doc_terms
-                or any(s in doc_terms for s in _SYNONYM_MAP.get(tok, ()))
             ):
                 covered.add(tok)
         return covered

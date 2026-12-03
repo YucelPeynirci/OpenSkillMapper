@@ -266,3 +266,21 @@ def test_cross_discipline_false_positives_and_false_negatives(tmp_path: Path) ->
         assert expected.issubset(got), f"False negative for {q!r}: expected {expected}, got {got}"
         assert plan.coverage_ratio == 1.0, f"Expected full coverage for {q!r}, got {plan.coverage_ratio}"
         assert plan.uncovered_facets == ()
+
+
+def test_related_terms_do_not_prove_specific_capability_coverage(tmp_path: Path) -> None:
+    root = tmp_path / "skills"
+    _write_skill(root, "winui-accessibility",
+                 "Design accessible WinUI interfaces with UI accessibility.",
+                 "# WinUI accessibility\nUse UI automation for accessible controls.",
+                 tags=["winui", "ui", "accessibility"])
+    _write_skill(root, "python-debugger",
+                 "Debug Python programs and tests.",
+                 "# Python debugging\nInspect breakpoints and test failures.",
+                 tags=["python", "debug", "testing"])
+    cat = SkillCatalog()
+    cat.ingest_source(TrustedSource("local", "local_dir", str(root), TrustTier.VERIFIED_LOCAL), prefix_ids=True)
+    for q in ("react accessibility", "python pytest", "react accessibility winui"):
+        plan = cat.compose(q)
+        assert plan.coverage_ratio < 1.0, q
+        assert plan.uncovered_facets == (q,)

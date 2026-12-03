@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "openskillmapper"
-version = "0.7.2"
+version = "0.7.3"
 description = "Universal, local-first, MCP-first engine for verified Agent Skills discovery, security auditing, ranking, and on-demand loading."
 readme = "README.md"
 license = { text = "Apache-2.0" }
