@@ -1,6 +1,6 @@
 # OpenSkillMapper
 
-**Universal, local-first, MCP-first engine for discovering, verifying, ranking, composing, and loading Agent Skills (`SKILL.md`).**
+**Universal, local-first, MCP-first engine for searching, verifying, and loading Agent Skills (`SKILL.md`).**
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](pyproject.toml)
@@ -13,11 +13,11 @@ Any MCP-compatible model or agent can connect to OpenSkillMapper over standard *
 
 | Capability | OpenSkillMapper |
 | --- | --- |
-| **Single-call MCP retrieval** | `get_skills` discovers, ranks, abstains cleanly when no skill applies, suppresses duplicates/redundancy, re-verifies SHA-256 digests, and selectively loads relevant `SKILL.md` sections plus compact matching supporting files in one MCP call |
+| **Two-stage MCP retrieval** | `search_skills` returns deduplicated metadata (`skill_id`, `name`, `description`, `token_estimate`, `source`, `license`, `supporting_files`) without loading bodies; `load_skills` loads verified original `SKILL.md` contents for agent-selected IDs in one call with optional `token_budget` (never silently truncating — reports `skipped_budget`) |
 | **Standard protocols only** | Agent Skills (`SKILL.md`) + MCP `stdio` and Streamable HTTP (`2025-03-26` / `2024-11-05`), plus shared CLI (`openskillmapper` / `osm`) and Python API |
 | **Trusted-source ingestion & on-demand updates** | Explicit allowlist (`local_dir` or full-SHA pinned `git_repo` with required `allowed_hosts`), `openskillmapper.lock/v1`, staged updates with automatic rollback, and on-demand discovery of newly released skills |
-| **Mandatory license & security gates** | Deterministic SPDX license policy enforcement and static scanning (`OSM-SEC-*`: prompt injection, obfuscation, malicious scripts, supply-chain hooks, symlink/binary checks) |
-| **Local-first hybrid search & composition** | Absolute-calibrated BM25 + TF-IDF n-grams + optional local embeddings; no-skill abstention, duplicate-name & marginal-coverage suppression, and section-aware token-budget loading |
+| **Mandatory license & security gates** | Deterministic SPDX license policy enforcement, on-read SHA-256 tree integrity checks, and static scanning (`OSM-SEC-*`: prompt injection, obfuscation, malicious scripts, supply-chain hooks, symlink/binary checks) |
+| **Deterministic keyword search** | Comma-separated keywords or short phrases, each searched independently over name/tags/triggers/description/body (BM25 + metadata + exact-phrase boosts); results merged, deduplicated, and capped by `limit`; expressions with no match are reported in `unmatched_queries`. No natural-language analysis, automatic composition, coverage heuristics, or LLM calls: the calling agent chooses keywords and selects which skills to load |
 
 ---
 
@@ -38,7 +38,6 @@ pip install -e .
 
 # Optional extras
 pip install -e ".[yaml]"        # PyYAML frontmatter parser (pure-Python fallback included)
-pip install -e ".[embeddings]"  # Optional local FastEmbed dense vectors
 pip install -e ".[dev]"         # pytest test suite
 ```
 
@@ -83,9 +82,9 @@ openskillmapper mcp --db .openskillmapper/catalog.db --sources-config examples/t
 ```
 
 **MCP tools exposed by default:**
-- `get_skills`: Single-call discovery, relevance filtering, SHA-256 verification, and on-demand loading of matching `SKILL.md` bodies and supporting files within `token_budget`.
-- `load_skill_file`: Paginated, SHA-256 verified reader for additional supporting files.
-- `list_skills`: Lightweight catalog search/browse metadata (without loading bodies).
+- `search_skills`: Search verified skills using comma-separated keywords or short phrases (e.g. `query="fastapi backend, postgresql"`). Searches the local catalog and triggers opt-in online discovery when configured and expressions are unmatched. Returns deduplicated metadata (`skill_id`, `name`, `description`, `token_estimate`, `source`, `license`, `supporting_files`, `matched_queries`) plus `unmatched_queries`, capped by `limit` (default 10, max 50). Does not load skill contents or take a `token_budget`.
+- `load_skills`: Batch-load verified original `SKILL.md` contents for agent-selected `skill_ids` in one call (up to 20 IDs). Re-verifies SHA-256 tree integrity on disk for every skill. Supports an optional total `token_budget`: never silently truncates or rewrites contents, and reports skills that do not fit in `skipped_budget` (plus unknown IDs in `not_found`).
+- `load_skill_file`: Paginated, SHA-256 verified reader for supporting files on demand.
 - Optional (enabled only when configured): `refresh_skills` (`--sources-config`) and `audit_skill` (`--allow-dir`).
 - Standard MCP resources (`skill://<skill_id>` and `skill://<skill_id>/<path>`) are also exposed.
 
@@ -104,7 +103,7 @@ For a client that accepts the common MCP server JSON format (use absolute paths)
 }
 ```
 
-If the client does not inherit your shell PATH, use the absolute path of the installed executable. The agent must be configured to call get_skills when specialist guidance is useful; connecting the server does not guarantee autonomous retrieval.
+If the client does not inherit your shell PATH, use the absolute path of the installed executable. The agent must be configured to call `search_skills` and `load_skills` when specialist guidance is useful; connecting the server does not guarantee autonomous retrieval.
 
 
 #### Opt in to public discovery on catalog misses
@@ -120,7 +119,7 @@ openskillmapper mcp --db .openskillmapper/catalog.db \
   --discovery-config examples/discovery.json --cache-dir .openskillmapper/sources
 ```
 
-The same flags work with `openskillmapper load`. Omit `--discovery-config` to
+The same flags work with `openskillmapper search`. Omit `--discovery-config` to
 disable online discovery. Two config schemas are supported:
 
 - `openskillmapper.discovery/v2` (see `examples/discovery-policy.json`): enables
@@ -134,13 +133,12 @@ disable online discovery. Two config schemas are supported:
 - `openskillmapper.discovery/v1` (see `examples/discovery.json`): explicit
   `repositories` allowlist with `strict_topics` privacy and GitHub API retrieval.
 
-Only a query-only load with insufficient verified local coverage (no loaded
-skills or uncovered task facets, `coverage_ratio < 1.0`) can start an online
-lookup. Complex multi-part queries are split into distinct task facets so
-missing capabilities can be discovered and composed independently. In
+Only a `search_skills` call where nothing matched, or where some comma-separated
+expressions have no verified local match (`unmatched_queries`), can start an
+online lookup, and only the unmatched expressions are searched online. In
 `strict_topics` mode it shares only configured `public_topics` tokens; in
 opt-in `sanitized_terms` mode it may extract up to four sanitized words across
-uncovered facets after heuristic filtering (preserving known technical
+the unmatched expressions after heuristic filtering (preserving known technical
 terms/acronyms while filtering private CamelCase identifiers). This is NOT a
 confidentiality guarantee: private names or secrets expressed as ordinary words
 can pass the filter. Use `strict_topics` for confidential workloads. Providers
@@ -206,11 +204,11 @@ the same registry and cache also share discoveries. To disable discovery, omit t
 to remove its cached data, stop the servers and delete the `demand/` directory in that cache.
 The base catalog and its lockfile are never changed by this feature.
 
-Query-only `get_skills` searches locally first. If nothing loads or query facets are
-not fully covered, it tries at most one due source (least recently due first), then
-reranks in the same call if the local catalog changed. Concurrent requests can use
+`search_skills` searches locally first. If nothing matches or some query expressions are
+unmatched, it tries at most one due source (least recently due first), then
+re-searches in the same call if the local catalog changed. Concurrent requests can use
 the last published catalog without waiting for a network scan. Cached results are
-also available by ID and via MCP resources. Other tools do not initiate discovery.
+also available to `load_skills`, `load_skill_file`, and MCP resources. Other tools do not initiate discovery.
 The query, local skills and credentials are not sent upstream. No repository code
 is executed and there is no polling, web-wide search, or automatic trust of new sources.
 
@@ -231,18 +229,19 @@ nothing if the source is unavailable, over quota, or has no relevant verified sk
 ### 3. CLI & Python API (Shared Core)
 
 ```bash
-# Single-call discover + verified load from CLI
-openskillmapper load "3p status update and brand guidelines" --db .openskillmapper/catalog.db --json
+# Stage 1: search metadata with comma-separated keywords/phrases (no body loaded)
+openskillmapper search "postgresql, security audit" --db .openskillmapper/catalog.db --limit 10 --json
 
-# Search, compose, audit, or uninstall verified skill directories
-openskillmapper search "optimize slow postgresql queries" --db .openskillmapper/catalog.db --top-k 5
-openskillmapper compose "audit security and tune sql" --db .openskillmapper/catalog.db --token-budget 4000
+# Stage 2: batch-load verified original SKILL.md contents for chosen skill IDs
+openskillmapper load local:postgres-tuning local:security-audit --db .openskillmapper/catalog.db --token-budget 4000 --json
+
+# Audit or uninstall verified skill directories
 openskillmapper audit ./path/to/my-skill --json
 openskillmapper uninstall <skill-dir-name> --dir ./installed-skills
 ```
 
 ```python
-from openskillmapper import SkillCatalog, TrustedSource, RuntimeEnvironment
+from openskillmapper import SkillCatalog, TrustedSource
 from openskillmapper.models import TrustTier
 
 catalog = SkillCatalog()
@@ -256,9 +255,14 @@ catalog.ingest_source(
 )
 catalog.save_sqlite(".openskillmapper/catalog.db")
 
-pack = catalog.discover_and_load("3p status update and brand guidelines", max_skills=3, token_budget=3000)
+# Stage 1: search metadata only
+found = catalog.search_skills("postgresql, security audit", limit=10)
+selected_ids = [item["skill_id"] for item in found["results"][:2]]
+
+# Stage 2: batch-load verified original SKILL.md contents
+pack = catalog.load_skills(selected_ids, token_budget=3000)
 for skill in pack["loaded_skills"]:
-    print(skill["skill_id"], list(skill.get("loaded_files", {}).keys()))
+    print(skill["skill_id"], skill["token_estimate"], [f["path"] for f in skill["supporting_files"]])
 ```
 
 ---

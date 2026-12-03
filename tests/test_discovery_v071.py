@@ -56,12 +56,12 @@ def _build_zip(repo: str, files: dict[str, tuple[bytes, int]]) -> bytes:
     return buf.getvalue()
 
 
-def _mcp_get_skills(server: MCPServer, query: str, **kwargs) -> dict:
+def _mcp_search_skills(server: MCPServer, query: str, **kwargs) -> dict:
     resp = server.handle_request({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": {"name": "get_skills", "arguments": {"query": query, **kwargs}},
+        "params": {"name": "search_skills", "arguments": {"query": query, **kwargs}},
     })["result"]
     assert not resp["isError"], resp
     return json.loads(resp["content"][0]["text"])
@@ -154,8 +154,8 @@ def test_git_archive_discovery_local_index_and_offline_reuse(tmp_path, monkeypat
     cache = tmp_path / "cache"
     server = MCPServer(SkillCatalog(), discovery_config=cfg, cache_dir=cache)
 
-    first = _mcp_get_skills(server, "technical SEO audit for crawlability AcmeCorpSecret", token_budget=600)
-    assert [s["name"] for s in first["loaded_skills"]] == ["seo-audit"]
+    first = _mcp_search_skills(server, "technical SEO audit for crawlability AcmeCorpSecret")
+    assert [s["name"] for s in first["results"]] == ["seo-audit"]
     assert first["discovery"]["status"] == "updated"
     assert first["discovery"]["github_api_requests"] == 0
     assert first["discovery"]["retrieval_methods"] == ["git_archive"]
@@ -168,8 +168,8 @@ def test_git_archive_discovery_local_index_and_offline_reuse(tmp_path, monkeypat
     assert stats["admitted"] == 1
 
     calls.clear()
-    second = _mcp_get_skills(server, "copywriting landing pages headlines", token_budget=600)
-    assert [s["name"] for s in second["loaded_skills"]] == ["copywriting"]
+    second = _mcp_search_skills(server, "copywriting landing pages headlines")
+    assert [s["name"] for s in second["results"]] == ["copywriting"]
     assert second["discovery"]["status"] == "updated_from_index"
     assert second["discovery"]["github_api_requests"] == 0
     assert second["discovery"]["index_hits"] == 1
@@ -181,8 +181,8 @@ def test_git_archive_discovery_local_index_and_offline_reuse(tmp_path, monkeypat
 
     monkeypatch.setattr(discovery._Network, "get", fail_network)
     reopened = MCPServer(SkillCatalog(), discovery_config=cfg, cache_dir=cache)
-    warm = _mcp_get_skills(reopened, "technical SEO audit crawlability", token_budget=600)
-    assert [s["name"] for s in warm["loaded_skills"]] == ["seo-audit"]
+    warm = _mcp_search_skills(reopened, "technical SEO audit crawlability")
+    assert [s["name"] for s in warm["results"]] == ["seo-audit"]
     assert "discovery" not in warm
 
 
@@ -217,8 +217,8 @@ def test_zip_archive_rejects_symlinks_unlicensed_and_unsafe_skills(tmp_path, mon
 
     monkeypatch.setattr(discovery._Network, "get", fake_get)
     server = MCPServer(SkillCatalog(), discovery_config=cfg, cache_dir=tmp_path / "cache")
-    result = _mcp_get_skills(server, "helper unsafe unlicensed symlink", token_budget=600)
-    assert not result["loaded_skills"]
+    result = _mcp_search_skills(server, "helper unsafe unlicensed symlink")
+    assert not result["results"]
     reasons = set(result["discovery"]["reasons"])
     assert "package:security_rejected" in reasons
     assert "package:license_rejected" in reasons

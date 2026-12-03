@@ -274,29 +274,28 @@ class SkillRecord:
 
 @dataclass(frozen=True)
 class MatchResult:
-    """Ranked skill match with transparent score breakdown."""
+    """Ranked skill match with transparent keyword/metadata score breakdown."""
 
     skill: SkillRecord
     score: float
     bm25_score: float
-    semantic_score: float
-    dense_score: float = 0.0
     metadata_boost: float = 0.0
+    phrase_boost: float = 0.0
     matched_terms: tuple[str, ...] = ()
+    matched_queries: tuple[str, ...] = ()
     eligible: bool = True
     ineligibility_reasons: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "skill_id": self.skill.skill_id,
             "name": self.skill.name,
             "description": self.skill.description,
             "category": self.skill.category,
             "score": round(self.score, 6),
             "bm25_score": round(self.bm25_score, 6),
-            "semantic_score": round(self.semantic_score, 6),
-            "dense_score": round(self.dense_score, 6),
             "metadata_boost": round(self.metadata_boost, 6),
+            "phrase_boost": round(self.phrase_boost, 6),
             "matched_terms": list(self.matched_terms),
             "eligible": self.eligible,
             "ineligibility_reasons": list(self.ineligibility_reasons),
@@ -305,35 +304,6 @@ class MatchResult:
             "token_estimate": self.skill.token_estimate,
             "skill_path": self.skill.skill_path,
         }
-
-
-@dataclass(frozen=True)
-class CompositionPlan:
-    """A compatible, deduplicated, token-budgeted set of skills for a task."""
-
-    query: str
-    facets: tuple[str, ...]
-    selected: tuple[MatchResult, ...]
-    excluded_conflicts: tuple[dict[str, str], ...] = ()
-    excluded_budget: tuple[str, ...] = ()
-    total_tokens: int = 0
-    token_budget: int = 4000
-    coverage_ratio: float = 0.0
-    rationale: tuple[str, ...] = ()
-    uncovered_facets: tuple[str, ...] = ()
-
-    def to_dict(self) -> dict[str, Any]:
-        data = {
-            "query": self.query,
-            "facets": list(self.facets),
-            "selected": [m.to_dict() for m in self.selected],
-            "excluded_conflicts": list(self.excluded_conflicts),
-            "excluded_budget": list(self.excluded_budget),
-            "total_tokens": self.total_tokens,
-            "token_budget": self.token_budget,
-            "coverage_ratio": round(self.coverage_ratio, 4),
-            "rationale": list(self.rationale),
-        }
-        if self.uncovered_facets:
-            data["uncovered_facets"] = list(self.uncovered_facets)
+        if self.matched_queries:
+            data["matched_queries"] = list(self.matched_queries)
         return data

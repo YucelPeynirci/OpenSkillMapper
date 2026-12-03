@@ -1,7 +1,7 @@
 """Lightweight command-line interface for OpenSkillMapper.
 
 Entry points: `openskillmapper` / `osm`.
-Subcommands: ingest, sync, check-updates, update, search, compose, load, audit, verify, stats, mcp, uninstall.
+Subcommands: ingest, sync, check-updates, update, search, load, audit, verify, stats, mcp, uninstall.
 """
 
 from __future__ import annotations
@@ -103,56 +103,40 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
 
 def _cmd_search(args: argparse.Namespace) -> int:
     catalog = SkillCatalog.load_sqlite(args.db)
+    discovery = (OnlineDiscovery(args.discovery_config, args.cache_dir, license_policy=catalog.license_policy)
+                 if args.discovery_config else None)
+    local = discovery.local_view(catalog) if discovery else catalog
     env = RuntimeEnvironment.detect(strict_bins=args.strict_bins, strict_env=args.strict_env)
-    matches = catalog.search(
-        args.query,
-        top_k=args.top_k,
+    options = dict(
+        limit=args.limit,
         env=env,
-        include_ineligible=args.include_ineligible,
         categories=args.category or None,
-    )
-    if args.json:
-        print(json.dumps({"query": args.query, "results": [m.to_dict() for m in matches]}, indent=2))
-    else:
-        if not matches:
-            print("No matching verified skills found.")
-            return 0
-        for idx, m in enumerate(matches, start=1):
-            lic = m.skill.license_verdict.spdx_id if m.skill.license_verdict else "UNKNOWN"
-            risk = m.skill.security_report.risk_score if m.skill.security_report else 0
-            elig = "ok" if m.eligible else "ineligible"
-            print(
-                f"{idx}. {m.skill.name} [{m.skill.category}] score={m.score:.3f} "
-                f"license={lic} risk={risk} ({elig})"
-            )
-            if m.skill.description:
-                print(f"   {m.skill.description}")
-    return 0
-
-
-def _cmd_compose(args: argparse.Namespace) -> int:
-    catalog = SkillCatalog.load_sqlite(args.db)
-    env = RuntimeEnvironment.detect(strict_bins=args.strict_bins, strict_env=args.strict_env)
-    plan = catalog.compose(
-        args.query,
-        max_skills=args.max_skills,
-        token_budget=args.token_budget,
-        env=env,
         min_score=args.min_score,
     )
-    if args.format == "json":
-        print(json.dumps(plan.to_dict(), indent=2))
+    payload = local.search_skills(args.query, **options)
+    if discovery and (not payload["results"] or payload.get("unmatched_queries")):
+        status = discovery.expand(args.query, unmatched_queries=payload.get("unmatched_queries"))
+        updated = discovery.local_view(catalog)
+        if updated is not local:
+            payload = updated.search_skills(args.query, **options)
+        payload["discovery"] = status
+    if args.json:
+        print(json.dumps(payload, indent=2))
     else:
-        print(
-            f"Composition for {plan.query!r}: {len(plan.selected)} skills, "
-            f"tokens={plan.total_tokens}/{plan.token_budget}, coverage={plan.coverage_ratio:.2f}"
-        )
-        for idx, m in enumerate(plan.selected, start=1):
-            print(f"  {idx}. {m.skill.name} (score={m.score:.3f}, tokens={m.skill.token_estimate})")
-        if plan.excluded_conflicts:
-            print(f"  Excluded conflicts: {len(plan.excluded_conflicts)}")
-        if plan.excluded_budget:
-            print(f"  Excluded by budget: {len(plan.excluded_budget)}")
+        results = payload.get("results", [])
+        if not results:
+            print("No matching verified skills found.")
+        for idx, item in enumerate(results, start=1):
+            print(
+                f"{idx}. {item['skill_id']} ({item['name']}) score={item['score']:.3f} "
+                f"tokens={item['token_estimate']} source={item['source']} license={item['license']}"
+            )
+            if item.get("description"):
+                print(f"   {item['description']}")
+        if payload.get("unmatched_queries"):
+            print(f"Unmatched queries: {', '.join(payload['unmatched_queries'])}")
+        if "discovery" in payload:
+            print("Discovery: " + json.dumps(payload["discovery"], sort_keys=True))
     return 0
 
 
@@ -161,36 +145,26 @@ def _cmd_load(args: argparse.Namespace) -> int:
     discovery = (OnlineDiscovery(args.discovery_config, args.cache_dir, license_policy=catalog.license_policy)
                  if args.discovery_config else None)
     local = discovery.local_view(catalog) if discovery else catalog
-    env = RuntimeEnvironment.detect(strict_bins=args.strict_bins, strict_env=args.strict_env)
-    options = dict(
-        max_skills=args.max_skills,
+    payload = local.load_skills(
+        args.skill_ids,
         token_budget=args.token_budget,
-        min_score=args.min_score,
-        env=env,
-        auto_load_supporting_files=not args.no_supporting_files,
     )
-    payload = local.discover_and_load(args.query, **options)
-    if (discovery and args.max_skills > 0 and args.token_budget >= 100
-            and (not payload["loaded_skills"] or payload["coverage_ratio"] < 1)):
-        status = discovery.expand(args.query, missing_facets=payload.get("uncovered_facets"))
-        updated = discovery.local_view(catalog)
-        if updated is not local:
-            payload = updated.discover_and_load(args.query, **options)
-        payload["discovery"] = status
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
         skills = payload.get("loaded_skills", [])
-        print(
-            f"Loaded {len(skills)} verified skill(s) for {args.query!r} "
-            f"(tokens={payload['total_tokens']}/{payload['token_budget']}):"
-        )
+        budget_note = f"/{payload['token_budget']}" if payload["token_budget"] is not None else ""
+        print(f"Loaded {len(skills)} verified skill(s) (tokens={payload['total_tokens']}{budget_note}):")
         for idx, sk in enumerate(skills, start=1):
-            extras = list((sk.get("loaded_files") or {}).keys())
-            extra_note = f", loaded_files={extras}" if extras else ""
-            print(f"  {idx}. {sk['skill_id']} (score={sk['score']}, chars={len(sk['content'])}{extra_note})")
-        if "discovery" in payload:
-            print("Discovery: " + json.dumps(payload["discovery"], sort_keys=True))
+            print(
+                f"  {idx}. {sk['skill_id']} (tokens={sk['token_estimate']}, "
+                f"chars={sk['total_chars']}, license={sk['license']})"
+            )
+        if payload.get("skipped_budget"):
+            skipped_ids = [s["skill_id"] for s in payload["skipped_budget"]]
+            print(f"Skipped (token_budget): {', '.join(skipped_ids)}")
+        if payload.get("not_found"):
+            print(f"Not found: {', '.join(payload['not_found'])}")
     return 0
 
 
@@ -451,42 +425,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_in.add_argument("--json", action="store_true", help="Output JSON.")
     p_in.set_defaults(func=_cmd_ingest)
 
-    # search
-    p_se = sub.add_parser("search", help="Search verified skills with hybrid retrieval.")
-    p_se.add_argument("query", help="Task or capability query.")
+    # search (metadata only + optional online discovery)
+    p_se = sub.add_parser("search", help="Search verified skills by keyword or phrase expressions (metadata only).")
+    p_se.add_argument("query", help="Comma-separated keywords or short search phrases.")
     p_se.add_argument("--db", default=DEFAULT_DB_PATH)
-    p_se.add_argument("--top-k", type=int, default=5)
+    p_se.add_argument("--discovery-config", help="Opt in to query-driven public discovery for unmatched queries.")
+    p_se.add_argument("--cache-dir", default=DEFAULT_CACHE_DIR)
+    p_se.add_argument("--limit", "--top-k", dest="limit", type=int, default=SkillCatalog.DEFAULT_SEARCH_LIMIT)
+    p_se.add_argument("--min-score", type=float, default=0.32)
     p_se.add_argument("--strict-bins", action="store_true")
     p_se.add_argument("--strict-env", action="store_true")
-    p_se.add_argument("--include-ineligible", action="store_true")
     p_se.add_argument("--category", action="append")
     p_se.add_argument("--json", action="store_true")
     p_se.set_defaults(func=_cmd_search)
 
-    # compose
-    p_co = sub.add_parser("compose", help="Compose a conflict-free, token-budgeted skill pack for a task.")
-    p_co.add_argument("query", help="Multi-step or single-step task description.")
-    p_co.add_argument("--db", default=DEFAULT_DB_PATH)
-    p_co.add_argument("--max-skills", type=int, default=4)
-    p_co.add_argument("--token-budget", type=int, default=4000)
-    p_co.add_argument("--min-score", type=float, default=0.32)
-    p_co.add_argument("--strict-bins", action="store_true")
-    p_co.add_argument("--strict-env", action="store_true")
-    p_co.add_argument("--format", default="text", choices=["text", "json"])
-    p_co.set_defaults(func=_cmd_compose)
-
-    # load (single-call discover + verified load)
-    p_ld = sub.add_parser("load", help="Discover, verify, and load relevant skills + matched supporting files in one step.")
-    p_ld.add_argument("query", help="Task query.")
+    # load (batch load verified original SKILL.md contents by skill_id)
+    p_ld = sub.add_parser("load", help="Load verified original SKILL.md contents for selected skill IDs.")
+    p_ld.add_argument("skill_ids", nargs="+", help="One or more skill IDs selected from search.")
     p_ld.add_argument("--db", default=DEFAULT_DB_PATH)
-    p_ld.add_argument("--discovery-config", help="Opt in to query-driven public discovery on coverage misses.")
+    p_ld.add_argument("--discovery-config", help="Include locally cached skills from online discovery.")
     p_ld.add_argument("--cache-dir", default=DEFAULT_CACHE_DIR)
-    p_ld.add_argument("--max-skills", type=int, default=3)
-    p_ld.add_argument("--token-budget", type=int, default=3000)
-    p_ld.add_argument("--min-score", type=float, default=0.30)
-    p_ld.add_argument("--strict-bins", action="store_true")
-    p_ld.add_argument("--strict-env", action="store_true")
-    p_ld.add_argument("--no-supporting-files", action="store_true")
+    p_ld.add_argument("--token-budget", type=int, default=None, help="Optional total token budget (never truncates; reports skipped skills).")
     p_ld.add_argument("--json", action="store_true")
     p_ld.set_defaults(func=_cmd_load)
 
@@ -563,8 +522,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_mc.add_argument("--http-path", default="/mcp", help="HTTP endpoint path (default: /mcp).")
     p_mc.add_argument("--sources-config", help="Optional trusted-sources JSON file to enable on-demand refresh_skills tool.")
     discovery_options = p_mc.add_mutually_exclusive_group()
-    discovery_options.add_argument("--discovery-config", help="Opt in to query-driven public discovery on coverage misses.")
-    discovery_options.add_argument("--demand-sources-config", help="Legacy pinned-source scans on get_skills coverage misses.")
+    discovery_options.add_argument("--discovery-config", help="Opt in to query-driven public discovery on search_skills misses.")
+    discovery_options.add_argument("--demand-sources-config", help="Legacy pinned-source scans on search_skills misses.")
     p_mc.add_argument("--lockfile", help="Optional lockfile path updated when refresh_skills(apply=true) runs.")
     p_mc.add_argument("--cache-dir", default=DEFAULT_CACHE_DIR)
     p_mc.add_argument("--allow-dir", action="append", help="Directory the audit_skill tool may read (repeatable). Without it audit_skill is disabled.")

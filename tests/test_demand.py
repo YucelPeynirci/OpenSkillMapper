@@ -64,9 +64,16 @@ def upstream(tmp_path, monkeypatch):
     return config, tmp_path / "cache", guide, pin, commit, calls
 
 
-def request(server, query=QUERY, **options):
+def search_req(server, query=QUERY, **options):
     reply = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                                  "params": {"name": "get_skills", "arguments": {"query": query, **options}}})
+                                  "params": {"name": "search_skills", "arguments": {"query": query, **options}}})
+    assert not reply["result"]["isError"], reply
+    return json.loads(reply["result"]["content"][0]["text"])
+
+
+def load_req(server, skill_ids, **options):
+    reply = server.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                  "params": {"name": "load_skills", "arguments": {"skill_ids": skill_ids, **options}}})
     assert not reply["result"]["isError"], reply
     return json.loads(reply["result"]["content"][0]["text"])
 
@@ -79,27 +86,32 @@ def open_server(config, cache, base=None):
 def test_same_call_retrieval_reopen_abstention_and_deduplication(upstream):
     config, cache, guide, _, _, calls = upstream
     base = SkillCatalog()
-    baseline = request(MCPServer(base))
-    assert baseline["loaded_skills"] == []
+    baseline = search_req(MCPServer(base))
+    assert baseline["results"] == []
     server = open_server(config, cache, base)
-    assert request(server, skill_ids=[SKILL])["loaded_skills"] == []
+    # load_skills does not trigger remote demand scans
+    not_found = load_req(server, [SKILL])
+    assert not_found["loaded_skills"] == [] and not_found["not_found"] == [SKILL]
     assert not calls
-    result = request(server, token_budget=700)
-    assert [record["skill_id"] for record in result["loaded_skills"]] == [SKILL]
-    assert 0 < result["total_tokens"] <= 700
+    result = search_req(server)
+    assert [record["skill_id"] for record in result["results"]] == [SKILL]
+    assert "content" not in result["results"][0]
+    loaded = load_req(server, [SKILL], token_budget=700)
+    assert [record["skill_id"] for record in loaded["loaded_skills"]] == [SKILL]
+    assert 0 < loaded["total_tokens"] <= 700
     assert not base.skills
     assert [s.skill_id for s in server.catalog.skills] == [SKILL]
     reopened = open_server(config, cache)
-    assert request(reopened, token_budget=700) == result
-    assert request(reopened, skill_ids=[SKILL])["loaded_skills"][0]["skill_id"] == SKILL
+    assert search_req(reopened) == result
+    assert load_req(reopened, [SKILL])["loaded_skills"][0]["skill_id"] == SKILL
     assert "Let each thin wash dry." in reopened.read_resource(f"skill://{SKILL}")["contents"][0]["text"]
-    assert request(reopened, "neutron spectroscopy instrumentation")["loaded_skills"] == []
+    assert search_req(reopened, "neutron spectroscopy instrumentation")["results"] == []
     assert sum(args[0] == "fetch" for args in calls) == 1
     base.ingest_source(TrustedSource(source_id="local", kind="local_dir", location=str(guide.parent),
                                      trust_tier=TrustTier.VERIFIED_LOCAL), prefix_ids=True)
     assert [s.skill_id for s in open_server(config, cache, base).catalog.skills] == ["local:watercolor-glazing"]
     calls.clear()
-    assert request(open_server(config, cache, base))["coverage_ratio"] == 1
+    assert search_req(open_server(config, cache, base))["unmatched_queries"] == []
     assert not calls
 
 
@@ -116,38 +128,39 @@ def test_retry_recheck_and_failed_update_preserve_verified_skills(upstream, monk
 
     monkeypatch.setattr(demand, "_git", offline)
     server = open_server(config, cache)
-    assert not request(server)["loaded_skills"]
-    assert not request(open_server(config, cache))["loaded_skills"]
+    assert not search_req(server)["results"]
+    assert not search_req(open_server(config, cache))["results"]
     assert len(failed) == 1
     now[0] += demand._RETRY
     monkeypatch.setattr(demand, "_git", git)
-    assert request(server)["loaded_skills"]
+    assert search_req(server)["results"]
     assert next(args[-1] for args in calls if args[0] == "fetch") == pin
     unrelated = "neutron spectroscopy instrumentation"
     now[0] += demand._RECHECK
     calls.clear()
-    assert not request(server, unrelated)["loaded_skills"]
+    assert not search_req(server, unrelated)["results"]
     assert calls == [("ls-remote", "--", URL, "HEAD")]
     guide.write_text(guide.read_text(encoding="utf-8") + "Use soft brushes.\n", encoding="utf-8")
     new_pin = commit()
     now[0] += demand._RECHECK
-    assert not request(server, unrelated)["loaded_skills"]
+    assert not search_req(server, unrelated)["results"]
     assert any(args[0] == "fetch" and args[-1] == new_pin for args in calls)
-    assert "Use soft brushes." in request(server)["loaded_skills"][0]["content"]
+    assert "Use soft brushes." in load_req(server, [SKILL])["loaded_skills"][0]["content"]
     (guide.parent / "link").symlink_to("SKILL.md")
     commit()
     now[0] += demand._RECHECK
-    assert not request(server, unrelated)["loaded_skills"]
-    assert "Use soft brushes." in request(open_server(config, cache))["loaded_skills"][0]["content"]
+    assert not search_req(server, unrelated)["results"]
+    assert "Use soft brushes." in load_req(open_server(config, cache), [SKILL])["loaded_skills"][0]["content"]
     assert server._demand is not None
     with sqlite3.connect(server._demand.root / ".attempts.sqlite") as db:
         assert db.execute("SELECT due, revision FROM attempts").fetchone() == (now[0] + demand._RETRY, new_pin)
     assert len(list(server._demand.root.glob("reviewed/tree-*"))) == 2
     Path(server.catalog.skills[0].skill_path, "SKILL.md").write_text("tampered", encoding="utf-8")
-    assert not request(server)["loaded_skills"]
+    assert not search_req(server)["results"]
     _git("reset", "--hard", new_pin, cwd=guide.parent.parent)
     now[0] += demand._RETRY
-    assert "Use soft brushes." in request(server)["loaded_skills"][0]["content"]
+    assert search_req(server)["results"]
+    assert "Use soft brushes." in load_req(server, [SKILL])["loaded_skills"][0]["content"]
 
 
 def test_peer_serves_without_waiting_for_fetch(upstream, monkeypatch):
@@ -164,14 +177,14 @@ def test_peer_serves_without_waiting_for_fetch(upstream, monkeypatch):
     monkeypatch.setattr(demand, "_git", wait_on_fetch)
     first, peer = open_server(config, cache), open_server(config, cache)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        scan = pool.submit(request, first)
+        scan = pool.submit(search_req, first)
         try:
             assert started.wait(3)
-            assert not pool.submit(request, peer).result(timeout=1)["loaded_skills"]
+            assert not pool.submit(search_req, peer).result(timeout=1)["results"]
         finally:
             unblock.set()
-        assert scan.result(timeout=5)["loaded_skills"]
-    assert request(peer)["loaded_skills"]
+        assert scan.result(timeout=5)["results"]
+    assert search_req(peer)["results"]
     assert sum(args[0] == "fetch" for args in calls) == 1
 
 
@@ -179,7 +192,7 @@ def test_checkout_quota_fails_closed(upstream, monkeypatch):
     config, cache, _, _, _, calls = upstream
     monkeypatch.setattr(demand, "_MAX_FILE_BYTES", 10)
     server = open_server(config, cache)
-    assert not request(server)["loaded_skills"]
+    assert not search_req(server)["results"]
     assert server._demand is not None
     assert not list(server._demand.root.glob(".catalogs/reviewed.sqlite"))
     assert not any(args[0] == "checkout" for args in calls)
@@ -207,7 +220,7 @@ def test_public_git_times_out_on_stalled_https(tmp_path):
 def test_newer_audited_revision_supersedes_stale_base_copy(upstream):
     config, cache, guide, pin, commit, _ = upstream
     server = open_server(config, cache, SkillCatalog())
-    assert request(server)["loaded_skills"]
+    assert search_req(server)["results"]
     fresh = server.catalog.skills[0]
     old = fresh.__class__(**{**fresh.__dict__, "body": "stale body",
                              "provenance": fresh.provenance.__class__(

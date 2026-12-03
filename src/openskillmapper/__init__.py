@@ -1,8 +1,7 @@
-"""OpenSkillMapper: local-first, verified skill discovery, auditing, matching, and composition."""
+"""OpenSkillMapper: local-first, verified Agent Skills search, auditing, and on-demand loading."""
 
 from openskillmapper.catalog import SkillCatalog
 from openskillmapper.models import (
-    CompositionPlan,
     LicensePolicy,
     LicenseVerdict,
     MatchResult,
@@ -14,11 +13,10 @@ from openskillmapper.models import (
     TrustedSource,
 )
 
-__version__ = "0.7.3"
+__version__ = "0.9.0"
 
 __all__ = [
     "__version__",
-    "CompositionPlan",
     "LicensePolicy",
     "LicenseVerdict",
     "MatchResult",

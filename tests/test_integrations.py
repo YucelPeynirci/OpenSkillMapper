@@ -56,37 +56,45 @@ def test_mcp_stdio_protocol_discoverability_and_resources(tmp_path: Path) -> Non
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "get_skills", "arguments": {"query": "optimize postgres indexes"}}},
-        {"jsonrpc": "2.0", "id": 4, "method": "resources/list"},
-        {"jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": {"uri": "skill://local:postgres-tuning"}},
-        {"jsonrpc": "2.0", "id": 6, "method": "resources/read", "params": {"uri": "skill://local:postgres-tuning/references/indexes.md"}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search_skills", "arguments": {"query": "optimize postgres indexes"}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "load_skills", "arguments": {"skill_ids": ["local:postgres-tuning"]}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "resources/list"},
+        {"jsonrpc": "2.0", "id": 6, "method": "resources/read", "params": {"uri": "skill://local:postgres-tuning"}},
+        {"jsonrpc": "2.0", "id": 7, "method": "resources/read", "params": {"uri": "skill://local:postgres-tuning/references/indexes.md"}},
     ]
     inp = io.StringIO("\n".join(json.dumps(r) for r in reqs) + "\n")
     out = io.StringIO()
     server.serve_stdio(stdin=inp, stdout=out)
     resps = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
-    assert len(resps) == 6
+    assert len(resps) == 7
 
     init = resps[0]["result"]
     assert init["protocolVersion"] == "2025-03-26"
     assert "postgres-tuning" in init["instructions"]
-    assert "get_skills" in init["instructions"]
+    assert "search_skills" in init["instructions"]
+    assert "load_skills" in init["instructions"]
 
     tools = resps[1]["result"]["tools"]
     tool_names = [t["name"] for t in tools]
-    assert tool_names == ["get_skills", "load_skill_file", "list_skills"]
+    assert tool_names == ["search_skills", "load_skills", "load_skill_file"]
     assert "postgres-tuning" in tools[0]["description"]
     assert tools[0]["annotations"]["readOnlyHint"] is True
 
-    call_payload = json.loads(resps[2]["result"]["content"][0]["text"])
+    search_payload = json.loads(resps[2]["result"]["content"][0]["text"])
     assert resps[2]["result"]["isError"] is False
-    assert call_payload["loaded_skills"][0]["skill_id"] == "local:postgres-tuning"
-    assert "references/indexes.md" in call_payload["loaded_skills"][0]["loaded_files"]
+    assert search_payload["results"][0]["skill_id"] == "local:postgres-tuning"
+    assert "content" not in search_payload["results"][0]
+    assert "references/indexes.md" in search_payload["results"][0]["supporting_files"]
 
-    resources = resps[3]["result"]["resources"]
+    load_payload = json.loads(resps[3]["result"]["content"][0]["text"])
+    assert resps[3]["result"]["isError"] is False
+    assert load_payload["loaded_skills"][0]["skill_id"] == "local:postgres-tuning"
+    assert "EXPLAIN ANALYZE" in load_payload["loaded_skills"][0]["content"]
+
+    resources = resps[4]["result"]["resources"]
     assert resources[0]["uri"] == "skill://local:postgres-tuning"
-    assert "EXPLAIN ANALYZE" in resps[4]["result"]["contents"][0]["text"]
-    assert "GIN indexes" in resps[5]["result"]["contents"][0]["text"]
+    assert "EXPLAIN ANALYZE" in resps[5]["result"]["contents"][0]["text"]
+    assert "GIN indexes" in resps[6]["result"]["contents"][0]["text"]
 
 
 def test_mcp_streamable_http_transport_and_origin_guard(tmp_path: Path) -> None:
@@ -129,7 +137,7 @@ def test_mcp_streamable_http_transport_and_origin_guard(tmp_path: Path) -> None:
                 "jsonrpc": "2.0",
                 "id": 2,
                 "method": "tools/call",
-                "params": {"name": "get_skills", "arguments": {"query": "REST API design"}},
+                "params": {"name": "search_skills", "arguments": {"query": "REST API design"}},
             }).encode(),
             headers={"Content-Type": "application/json", "Mcp-Session-Id": sid},
             method="POST",
@@ -138,7 +146,7 @@ def test_mcp_streamable_http_transport_and_origin_guard(tmp_path: Path) -> None:
             assert resp.status == 200
             data = json.loads(resp.read().decode())
             payload = json.loads(data["result"]["content"][0]["text"])
-            assert payload["loaded_skills"][0]["name"] == "api-design"
+            assert payload["results"][0]["name"] == "api-design"
 
         bad_origin = urllib.request.Request(
             url,
@@ -205,7 +213,9 @@ def test_on_demand_discovery_and_refresh_via_mcp_and_cli(tmp_path: Path, capsys:
     assert applied["applied"] is True and applied["has_updates"] is True
     assert applied["sources"][0]["new_skills"] == ["skill-two"]
     assert len(server.catalog.skills) == 2
-    loaded = server.call_tool("get_skills", {"query": "observability trace"})
+    searched = server.call_tool("search_skills", {"query": "observability trace"})
+    assert any(s["name"] == "skill-two" for s in searched["results"])
+    loaded = server.call_tool("load_skills", {"skill_ids": [searched["results"][0]["skill_id"]]})
     assert any(s["name"] == "skill-two" for s in loaded["loaded_skills"])
 
 
@@ -222,10 +232,12 @@ def test_cli_end_to_end_universal_workflow(tmp_path: Path, capsys: pytest.Captur
     assert cli_main(["search", "python security", "--db", str(db_path), "--json"]) == 0
     search_out = json.loads(capsys.readouterr().out)
     assert search_out["results"][0]["skill_id"] == "python-sec"
+    assert "content" not in search_out["results"][0]
 
-    assert cli_main(["load", "optimize sql queries", "--db", str(db_path), "--json"]) == 0
+    assert cli_main(["load", "sql-opt", "--db", str(db_path), "--json"]) == 0
     load_out = json.loads(capsys.readouterr().out)
     assert load_out["loaded_skills"][0]["name"] == "sql-opt"
+    assert "Run EXPLAIN." in load_out["loaded_skills"][0]["content"]
 
     assert cli_main(["verify", "--db", str(db_path), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["ok"] is True

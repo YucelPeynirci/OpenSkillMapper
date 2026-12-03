@@ -401,7 +401,7 @@ def run_benchmark(dataset_path: Path) -> dict[str, Any]:
             },
         }
 
-        # Track C: Multi-Facet Composition & Conflict Resolution
+        # Track C: Two-Stage Multi-Query Search & Verified Batch Load
         compound_queries = dataset["compound_queries"]
         comp_recalls: list[float] = []
         naive_recalls: list[float] = []
@@ -411,24 +411,28 @@ def run_benchmark(dataset_path: Path) -> dict[str, Any]:
         full_corpus_tokens = sum(s.token_estimate for s in catalog.skills)
 
         for cq in compound_queries:
-            plan = catalog.compose(
-                cq["query"],
-                max_skills=cq.get("max_skills", 3),
-                token_budget=cq.get("token_budget", 1500),
-            )
-            selected_names = {m.skill.name for m in plan.selected}
+            max_k = cq.get("max_skills", 3)
+            budget = cq.get("token_budget", 1500)
+            # Simulate an agent sending comma-separated keyword expressions to search_skills
+            kw_query = ", ".join(part.strip() for part in cq["query"].split(" and ") if part.strip())
+            search_res = catalog.search_skills(kw_query, limit=max_k)
+            candidate_ids = [r["skill_id"] for r in search_res["results"]][:max_k]
+            loaded = catalog.load_skills(candidate_ids, token_budget=budget) if candidate_ids else {
+                "loaded_skills": [], "total_tokens": 0, "token_budget": budget
+            }
+            selected_names = {s["name"] for s in loaded["loaded_skills"]}
             exp = set(cq["expected"])
             comp_recalls.append(len(selected_names & exp) / max(1, len(exp)))
 
-            naive_top = {m.skill.name for m in catalog.search(cq["query"], top_k=cq.get("max_skills", 3))}
+            naive_top = {m.skill.name for m in catalog.search(cq["query"], top_k=max_k)}
             naive_recalls.append(len(naive_top & exp) / max(1, len(exp)))
 
             pair = cq.get("forbidden_pair")
             if not pair or not (pair[0] in selected_names and pair[1] in selected_names):
                 conflict_free_count += 1
-            if plan.total_tokens <= plan.token_budget:
+            if loaded["total_tokens"] <= budget:
                 budget_ok_count += 1
-            osm_tokens_total += plan.total_tokens
+            osm_tokens_total += loaded["total_tokens"]
 
         avg_osm_tokens = osm_tokens_total / max(1, len(compound_queries))
         token_savings_pct = (1.0 - (avg_osm_tokens / max(1, full_corpus_tokens))) * 100.0
@@ -529,7 +533,7 @@ def format_markdown_report(results: dict[str, Any]) -> str:
         "",
         "## Methodology & Honest Limitations",
         "- All baselines run locally on the exact same dataset with zero paid API keys for full reproducibility.",
-        "- `SkillCorpus-Style` models the published 2-level taxonomy routing + lexical baseline without security/license/eligibility gates. Cloud-hosted dense embedding pipelines (e.g., OpenAI/BGE-large rerankers) can outperform zero-API lexical/subword retrieval on pure semantic paraphrases with zero lexical overlap; OpenSkillMapper supports an optional pluggable local `DenseEmbedder` (`pip install openskillmapper[embeddings]`) for those workloads.",
+        "- `SkillCorpus-Style` models the published 2-level taxonomy routing + lexical baseline without security/license/eligibility gates. Cloud-hosted dense embedding pipelines (e.g., OpenAI/BGE-large rerankers) can outperform zero-API lexical/subword retrieval on pure semantic paraphrases with zero lexical overlap; OpenSkillMapper is keyword-only by design: the calling agent supplies the keywords, so paraphrase-only queries are expected to abstain.",
     ])
     return "\n".join(lines) + "\n"
 
