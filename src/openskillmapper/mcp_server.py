@@ -323,7 +323,7 @@ class MCPServer:
                     and (not result["loaded_skills"] or result["coverage_ratio"] < 1)):
                 status = None
                 if self._online:
-                    status = self._online.expand(query)
+                    status = self._online.expand(query, missing_facets=result.get("uncovered_facets"))
                 elif self._legacy_demand:
                     self._legacy_demand.expand()
                 with self._lock:

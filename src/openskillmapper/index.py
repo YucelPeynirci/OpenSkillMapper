@@ -14,16 +14,17 @@ _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_+-]{1,}")
 
 _STOPWORDS = frozenset({
     "a", "about", "after", "all", "also", "an", "and", "any", "are", "as", "at",
-    "be", "been", "before", "being", "but", "by", "can", "could", "did", "do",
-    "does", "for", "from", "had", "has", "have", "he", "her", "here", "him",
-    "his", "how", "if", "in", "into", "is", "it", "its", "just", "make", "many",
-    "may", "me", "might", "more", "most", "much", "must", "my", "need", "no",
-    "not", "of", "on", "only", "or", "our", "out", "over", "per", "run", "say",
-    "shall", "she", "should", "so", "some", "task", "than", "that", "the",
-    "their", "them", "then", "there", "these", "they", "this", "those",
-    "through", "to", "too", "up", "use", "using", "very", "was", "we", "were",
-    "what", "when", "where", "which", "who", "why", "will", "with", "work",
-    "would", "you", "your",
+    "be", "been", "before", "being", "best", "better", "but", "by", "can", "clean",
+    "comprehensive", "could", "create", "develop", "did", "do", "does", "for", "from", "good", "great",
+    "had", "has", "have", "he", "help", "her", "here", "him", "his", "how",
+    "if", "in", "into", "is", "it", "its", "just", "looking", "make", "many",
+    "may", "me", "might", "modern", "more", "most", "much", "must", "my", "need",
+    "nice", "no", "not", "of", "on", "only", "or", "our", "out", "over", "per",
+    "please", "really", "run", "say", "set", "shall", "she", "should", "simple", "so",
+    "some", "task", "than", "that", "the", "their", "them", "then", "there", "these",
+    "they", "this", "those", "through", "to", "too", "up", "use", "using", "very",
+    "want", "was", "we", "were", "what", "when", "where", "which", "who", "why",
+    "will", "with", "work", "would", "you", "your",
 })
 
 # Compact domain synonym expansion for zero-API local semantic recall
@@ -64,8 +65,13 @@ def _stem(token: str) -> str:
         if token.endswith("s") and not token.endswith(("ss", "us", "is", "os")):
             return token[:-1]
         return token
-    for suffix in ("ingly", "ation", "ments", "ment", "ings", "ing", "ies", "ied", "ers", "ed", "es", "s"):
-        if token.endswith(suffix) and len(token) - len(suffix) >= 3:
+    for suffix in (
+        "ization", "isation", "izing", "ising", "ized", "ised", "ingly",
+        "ation", "ments", "ment", "ings", "ing", "ies", "ied", "ers",
+        "ize", "ise", "ed", "es", "ly", "s",
+    ):
+        min_root = 4 if suffix in ("ly", "ize", "ise", "ized", "ised", "izing", "ising", "ization", "isation") else 3
+        if token.endswith(suffix) and len(token) - len(suffix) >= min_root:
             if suffix == "s" and token.endswith(("ss", "us", "is", "os")):
                 continue
             if suffix in ("ies", "ied"):
@@ -300,15 +306,16 @@ class HybridSkillIndex:
             ))
 
         n_docs = max(1, len(raw_docs))
+        eff_n = max(n_docs, 20)
         self._avg_dl = max(1.0, total_len / n_docs)
 
         bm25_idf: dict[str, float] = {
-            term: math.log(((n_docs - df + 0.5) / (df + 0.5)) + 1.0)
+            term: math.log(((eff_n - df + 0.5) / (df + 0.5)) + 1.0)
             for term, df in self._df.items()
         }
         self._bm25_idf = bm25_idf
         for feat, df in self._tfidf_df.items():
-            self._tfidf_idf[feat] = math.log((n_docs + 1.0) / (df + 1.0)) + 1.0
+            self._tfidf_idf[feat] = math.log((eff_n + 1.0) / (df + 1.0)) + 1.0
 
         dense_vectors: list[list[float]] | None = None
         if self._embedder is not None and raw_docs:
@@ -448,7 +455,8 @@ class HybridSkillIndex:
         q_raw_set = set(q_raw_tokens)
         q_denom = max(1, len(q_base_set))
         n_docs = max(1, len(doc_list))
-        max_idf = math.log(((n_docs + 0.5) / 0.5) + 1.0)
+        eff_n = max(n_docs, 20)
+        max_idf = math.log(((eff_n + 0.5) / 0.5) + 1.0)
         ref_tokens = [tok for tok in q_raw_set if "-" not in tok and "_" not in tok] or list(q_raw_set)
         ref_idfs = sorted((self._bm25_idf.get(tok, max_idf) for tok in ref_tokens), reverse=True)[:6]
         q_bm25_ref = sum(idf * (self._k1 + 1.0) for idf in ref_idfs)

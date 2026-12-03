@@ -14,6 +14,7 @@
   ],
   "retrieval_methods": [
     "git_archive",
+    "raw",
     "github_api"
   ],
   "trust_policy": {

@@ -7,15 +7,22 @@ from openskillmapper.index import HybridSkillIndex, tokenize
 from openskillmapper.models import CompositionPlan, MatchResult, RuntimeEnvironment, SkillRecord
 
 # Split compound tasks only on clause boundaries (not prepositions like 'with').
-_FACET_SPLIT_RE = re.compile(r"\s*(?:,|;|\band\b|\bplus\b|\bthen\b|\b&\b)\s*", re.IGNORECASE)
+_FACET_SPLIT_RE = re.compile(
+    r"\s*(?:,|;|\band\b|\bplus\b|\bthen\b|\b&\b|\bas\s+well\s+as\b)\s*",
+    re.IGNORECASE,
+)
 
 
 def extract_task_facets(query: str) -> tuple[str, ...]:
     """Split a compound engineering/agent task into distinct capability facets."""
     raw_parts = [p.strip(" .:-") for p in _FACET_SPLIT_RE.split(query) if p.strip(" .:-")]
+    all_tokens = tokenize(query, include_stems=False)
     facets: list[str] = []
     for part in raw_parts:
-        if len(tokenize(part, include_stems=False)) >= 2:
+        part_tokens = tokenize(part, include_stems=False)
+        if len(part_tokens) >= 2 or (
+            len(raw_parts) >= 2 and len(part_tokens) == 1 and len(all_tokens) >= 3 and len(part_tokens[0]) >= 3
+        ):
             facets.append(part)
     if not facets:
         return (query.strip(),) if query.strip() else ()
@@ -87,25 +94,33 @@ def compose_skills(
     # Only run per-facet searches for genuinely multi-clause compound queries.
     if len(facets) >= 2:
         for facet_idx, facet in enumerate(facets):
+            facet_toks = tokenize(facet, include_stems=False)
             facet_results = index.search(
                 facet,
                 top_k=max(4, max_skills * 2),
                 env=env,
-                min_score=min_score,
+                min_score=max(0.01, min_score * 0.75),
             )
             for rank, res in enumerate(facet_results):
                 sid = res.skill.skill_id
                 existing = candidate_map.get(sid)
-                # Require stronger semantic evidence if the skill was not already a whole-query candidate.
-                min_sem = 0.14 if existing is not None else 0.20
+                # Secondary facets in long queries often dilute whole-query scores; allow strong per-facet evidence.
+                facet_score_floor = max(0.01, min_score * 0.75) if existing is not None else min_score
+                min_sem = 0.10 if existing is not None else 0.14
+                short_facet = len(facet_toks) <= 3
+                lexical_ok = (
+                    len(res.matched_terms) >= 2
+                    or res.metadata_boost >= 0.10
+                    or (short_facet and len(res.matched_terms) >= 1 and (res.metadata_boost >= 0.06 or res.score >= facet_score_floor + 0.05))
+                )
                 strong_facet_hit = (
-                    res.score >= min_score
-                    and (len(res.matched_terms) >= 2 or res.metadata_boost >= 0.14)
+                    res.score >= facet_score_floor
+                    and lexical_ok
                     and res.semantic_score >= min_sem
                 )
                 if not strong_facet_hit:
                     continue
-                if rank < 2 or res.score >= max(min_score + 0.08, 0.44):
+                if rank < 2 or res.score >= max(min_score + 0.06, 0.40):
                     facet_hits.setdefault(sid, set()).add(facet_idx)
                 if existing is None:
                     candidate_map[sid] = res
@@ -137,7 +152,13 @@ def compose_skills(
         candidate_map = filtered
 
     if not candidate_map:
-        return CompositionPlan(query=query, facets=facets, selected=(), token_budget=token_budget)
+        return CompositionPlan(
+            query=query,
+            facets=facets,
+            selected=(),
+            token_budget=token_budget,
+            uncovered_facets=facets,
+        )
 
     cap_sets: dict[str, set[str]] = {
         sid: set(tokenize(f"{m.skill.name} {m.skill.description} {' '.join(m.skill.tags)}"))
@@ -249,9 +270,14 @@ def compose_skills(
         rationale.append(best_note)
         remaining.remove(best_sid)
 
-    coverage_ratio = len(covered_facets) / len(facets) if facets else 0.0
-    if not covered_facets and selected:
-        coverage_ratio = min(1.0, len(selected) / len(facets))
+    if len(facets) == 1:
+        if selected:
+            covered_facets.add(0)
+        coverage_ratio = 1.0 if selected else 0.0
+    else:
+        coverage_ratio = len(covered_facets) / len(facets) if facets else 0.0
+
+    uncovered = tuple(facet for idx, facet in enumerate(facets) if idx not in covered_facets)
 
     return CompositionPlan(
         query=query,
@@ -263,4 +289,5 @@ def compose_skills(
         token_budget=token_budget,
         coverage_ratio=coverage_ratio,
         rationale=tuple(rationale),
+        uncovered_facets=uncovered,
     )

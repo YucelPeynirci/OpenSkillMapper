@@ -1,6 +1,7 @@
 """Opt-in, policy-gated public skill discovery with caching and local metadata indexing."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 import hashlib
@@ -22,6 +23,7 @@ import zipfile
 
 from . import __version__
 from .catalog import SkillCatalog
+from .composer import extract_task_facets
 from .demand import SnapshotView
 from .index import tokenize
 from .license_gate import _LICENSE_FILENAMES
@@ -46,7 +48,11 @@ _TRUST_MODES = {"allowlist", "policy"}
 _CACHE_LIMIT = 128
 _SEARCH_LIMIT = 24
 _REPO_LIMIT = 3
+_MAX_REPO_CANDIDATES = 8
 _PACKAGE_LIMIT = 4
+_MAX_PACKAGE_ATTEMPTS = 10
+_MAX_FACETS = 4
+_MAX_SEARCH_TERMS = 4
 _METADATA_LIMIT = 2 * 1024 * 1024
 _ARCHIVE_LIMIT = 12 * 1024 * 1024
 _TOTAL_BYTES_LIMIT = 16 * 1024 * 1024
@@ -59,21 +65,22 @@ _HTTP_CACHE_MAX_ROWS = 256
 _INDEX_MAX_ROWS = 4096
 _REPO_INDEX_TTL = 1800
 _SEARCH_TTL_OK = 3600
-_SEARCH_TTL_MISS = 300
+_SEARCH_TTL_MISS = 120
 _HTTP_CACHE_TTL = 1800
 _API = "https://api.github.com"
 _CODELOAD = "https://codeload.github.com"
 _RAW = "https://raw.githubusercontent.com"
 
 _STOPWORDS = frozenset({
-    "about", "add", "all", "and", "any", "app", "are", "best", "build", "can", "check",
-    "code", "create", "customer", "data", "debug", "deploy", "design", "dev", "does",
-    "error", "file", "files", "find", "fix", "for", "from", "get", "guide", "help",
-    "how", "identifier", "internal", "into", "issue", "key", "list", "make", "need",
-    "new", "not", "our", "out", "password", "please", "private", "project", "run",
-    "secret", "setup", "show", "skill", "skills", "system", "task", "test", "that",
-    "the", "their", "this", "token", "tool", "update", "use", "user", "using",
-    "want", "what", "when", "with", "work", "write", "your",
+    "about", "add", "all", "and", "any", "app", "are", "best", "better", "build", "can", "check",
+    "clean", "code", "comprehensive", "create", "customer", "data", "debug", "deploy", "design", "dev", "develop",
+    "developing", "does", "error", "file", "files", "find", "fix", "for", "from", "full", "get",
+    "good", "great", "guide", "help", "how", "identifier", "internal", "into", "issue",
+    "key", "list", "looking", "make", "modern", "need", "new", "nice", "not", "our", "out",
+    "password", "please", "private", "project", "really", "run", "secret", "service", "services", "set", "setup",
+    "show", "simple", "skill", "skills", "solution", "system", "task", "test", "that", "the", "their", "this",
+    "token", "tool", "tools", "update", "use", "user", "using", "very", "want", "what", "when",
+    "with", "work", "write", "your",
 })
 
 
@@ -406,10 +413,10 @@ class _Network:
 
         if provider == "codeload":
             accept = "application/zip"
-            timeout_cap = 12.0
+            timeout_cap = 5.0
         elif provider == "raw":
             accept = "text/plain"
-            timeout_cap = 6.0
+            timeout_cap = 5.0
         else:
             accept = "application/vnd.github.raw+json" if raw else "application/json"
             timeout_cap = 6.0
@@ -424,11 +431,16 @@ class _Network:
                 headers["If-Modified-Since"] = cached[1]
 
         request = Request(url, headers=headers)
+        req_deadline = min(self.deadline, time.monotonic() + timeout_cap)
         try:
             with self.opener.open(request, timeout=min(remaining, timeout_cap)) as response:
                 resp_headers = getattr(response, "headers", None)
+                if resp_headers:
+                    cl = resp_headers.get("Content-Length")
+                    if cl and cl.isdigit() and int(cl) > limit:
+                        raise DiscoveryError("response_too_large")
                 data = bytearray()
-                while time.monotonic() < self.deadline:
+                while time.monotonic() < req_deadline:
                     chunk = response.read1(min(65536, limit + 1 - len(data)))
                     self.bytes += len(chunk)
                     if not chunk:
@@ -443,7 +455,7 @@ class _Network:
                     data.extend(chunk)
                     if len(data) > limit:
                         raise DiscoveryError("response_too_large")
-                raise DiscoveryError("network_budget")
+                raise DiscoveryError("network_budget" if time.monotonic() >= self.deadline else "request_timeout")
         except HTTPError as exc:
             with exc:
                 if exc.code == 304 and cached is not None:
@@ -506,21 +518,27 @@ def _strings(config: dict, field: str, validate, limit: int, *, allow_empty: boo
     return ordered
 
 
-def _extract_sanitized_terms(query: str) -> list[str]:
-    """Extract up to 2 generic, non-sensitive public terms from a query (never raw query text)."""
+def _extract_sanitized_terms(query: str, *, max_terms: int = 2) -> list[str]:
+    """Extract up to max_terms generic, non-sensitive public terms from a query (never raw query text)."""
     terms: list[str] = []
     for raw in re.findall(r"[^\s,;:()\[\]{}'`\"]+", query[:8192]):
+        raw = raw.rstrip(".!?")
         if not _RAW_TERM.fullmatch(raw):
             continue
-        # Reject CamelCase / mixed-case identifiers; allow lowercase, Title-case, or short ALL-CAPS.
-        if not (raw.islower() or raw.istitle() or (raw.isupper() and len(raw) <= 6)):
+        # Reject private CamelCase identifiers (e.g. AcmeCorp); allow lowercase, Title-case,
+        # short ALL-CAPS, or common acronym-bearing tech tokens (e.g. iOS, FastAPI, PostgreSQL).
+        is_tech_acronym = bool(
+            re.fullmatch(r"[a-z]{1,4}[A-Z]{2,4}", raw)
+            or re.fullmatch(r"[A-Z][a-z]{1,8}[A-Z]{2,4}", raw)
+        )
+        if not (raw.islower() or raw.istitle() or (raw.isupper() and len(raw) <= 6) or is_tech_acronym):
             continue
         low = raw.lower()
         if low in _STOPWORDS or low in terms:
             continue
         if _TERM.fullmatch(low):
             terms.append(low)
-            if len(terms) >= 2:
+            if len(terms) >= max_terms:
                 break
     return terms
 
@@ -673,8 +691,17 @@ def _open_archive(net: _Network, repo: str, revision: str) -> tuple[zipfile.ZipF
     return zf, entries, index_rows
 
 
-def _packages(repo: str, entries: dict, slugs: set[str], topic: str, query_tokens: set[str] | None = None) -> list[str]:
+def _packages(
+    repo: str,
+    entries: dict,
+    slugs: set[str],
+    topic: str | Sequence[str],
+    query_tokens: set[str] | None = None,
+    *,
+    limit: int = _PACKAGE_LIMIT,
+) -> list[str]:
     q_toks = query_tokens or set()
+    topic_set = {topic} if isinstance(topic, str) and topic else set(t for t in topic if t) if not isinstance(topic, str) else set()
     ranked = []
     for path in entries:
         if path.rsplit("/", 1)[-1] != "SKILL.md":
@@ -684,10 +711,14 @@ def _packages(repo: str, entries: dict, slugs: set[str], topic: str, query_token
         name_toks = set(tokenize(name, include_stems=False))
         q_overlap = len(q_toks & name_toks)
         slug_hit = name in slugs
-        topic_hit = bool(topic and topic in name_toks)
+        topic_hit = bool(topic_set & name_toks)
         if slug_hit or ("" in slugs and (topic_hit or q_overlap > 0)) or (directory == "." and "" in slugs) or q_overlap >= 2:
             ranked.append((not slug_hit, -q_overlap, not topic_hit, path))
-    return [path for _, _, _, path in sorted(ranked)[:_PACKAGE_LIMIT]]
+    return [path for _, _, _, path in sorted(ranked)[:limit]]
+
+
+_PREFERRED_SUPPORT_EXTS = frozenset({".md", ".txt", ".json", ".yaml", ".yml", ".toml"})
+_STANDARD_SKILL_SUBDIRS = ("references/", "templates/", "scripts/", "assets/")
 
 
 def _files(entries: dict, skill: str, *, require_oid: bool = True) -> list[tuple[str, int, str]]:
@@ -696,6 +727,10 @@ def _files(entries: dict, skill: str, *, require_oid: bool = True) -> list[tuple
     selected = {path for path, row in entries.items() if path.startswith(prefix) and row.get("type") != "tree"}
     if sum(path.rsplit("/", 1)[-1] in SKILL_FILENAMES for path in selected) != 1 or skill not in selected:
         raise DiscoveryError("nested_or_invalid_package")
+    license_paths: set[str] = set()
+    for path in list(selected):
+        if path.rsplit("/", 1)[-1] in _LICENSE_FILENAMES:
+            license_paths.add(path)
     current = PurePosixPath(skill).parent
     while current != PurePosixPath("."):
         current = current.parent
@@ -703,27 +738,107 @@ def _files(entries: dict, skill: str, *, require_oid: bool = True) -> list[tuple
             path = (current / name).as_posix()
             if path in entries:
                 selected.add(path)
-    if len(selected) > 16:
-        raise DiscoveryError("package_quota")
-    files = []
-    seen = set()
-    total = 0
-    for path in sorted(selected):
+                license_paths.add(path)
+
+    # Always enforce path and file-type/mode safety on the package directory.
+    if prefix != "":
+        seen_all: set[str] = set()
+        for path in sorted(selected):
+            _path(path)
+            if path.lower() in seen_all:
+                raise DiscoveryError("unsafe_package_path")
+            seen_all.add(path.lower())
+            row = entries[path]
+            if row.get("type") != "blob" or row.get("mode") not in {"100644", "100755"}:
+                raise DiscoveryError("unsafe_package_file")
+
+    def _validate_entry(path: str) -> tuple[str, int, str]:
         _path(path)
-        if path.lower() in seen:
-            raise DiscoveryError("unsafe_package_path")
-        seen.add(path.lower())
         row = entries[path]
         if row.get("type") != "blob" or row.get("mode") not in {"100644", "100755"}:
             raise DiscoveryError("unsafe_package_file")
         size = row.get("size")
         if type(size) is not int or not 0 <= size <= _FILE_LIMIT:
             raise DiscoveryError("package_quota")
-        total += size
         oid = _oid(row.get("sha")) if require_oid else ""
-        files.append((path, size, oid))
-    if total > _PACKAGE_BYTES:
+        return (path, size, oid)
+
+    # Fast path when the full package already fits strict quotas.
+    if len(selected) <= 16:
+        files: list[tuple[str, int, str]] = []
+        seen: set[str] = set()
+        total = 0
+        fits = True
+        for path in sorted(selected):
+            _path(path)
+            if path.lower() in seen:
+                raise DiscoveryError("unsafe_package_path")
+            seen.add(path.lower())
+            row = entries[path]
+            size = row.get("size")
+            if (
+                row.get("type") != "blob"
+                or row.get("mode") not in {"100644", "100755"}
+            ):
+                raise DiscoveryError("unsafe_package_file")
+            if type(size) is not int or not 0 <= size <= _FILE_LIMIT or total + size > _PACKAGE_BYTES:
+                fits = False
+                break
+            total += size
+            oid = _oid(row.get("sha")) if require_oid else ""
+            files.append((path, size, oid))
+        if fits:
+            return files
+
+    # Selective fallback: always require valid SKILL.md + license files within quota,
+    # and include small supporting files up to the same strict 16-file / 768 KiB caps.
+    mandatory = [skill] + sorted(p for p in license_paths if p != skill)
+    if len(mandatory) > 16:
         raise DiscoveryError("package_quota")
+    files = []
+    seen_sel: set[str] = set()
+    total = 0
+    for path in mandatory:
+        if path.lower() in seen_sel:
+            raise DiscoveryError("unsafe_package_path")
+        seen_sel.add(path.lower())
+        item = _validate_entry(path)
+        total += item[1]
+        if total > _PACKAGE_BYTES:
+            raise DiscoveryError("package_quota")
+        files.append(item)
+
+    optional_candidates: list[tuple[int, int, str]] = []
+    for path in sorted(selected - set(mandatory)):
+        rel = path[len(prefix):] if prefix else path
+        # For repo-root SKILL.md, only pull standard skill subdirectories, not arbitrary repo files.
+        if prefix == "" and not rel.startswith(_STANDARD_SKILL_SUBDIRS):
+            continue
+        row = entries[path]
+        if row.get("type") != "blob" or row.get("mode") not in {"100644", "100755"}:
+            continue
+        size = row.get("size")
+        if type(size) is not int or not 0 <= size <= _FILE_LIMIT:
+            continue
+        ext = PurePosixPath(path).suffix.lower()
+        priority = 0 if (rel.startswith(("references/", "templates/")) and ext in _PREFERRED_SUPPORT_EXTS) else (
+            1 if ext in _PREFERRED_SUPPORT_EXTS else 2
+        )
+        optional_candidates.append((priority, size, path))
+
+    for _, size, path in sorted(optional_candidates):
+        if len(files) >= 16:
+            break
+        if total + size > _PACKAGE_BYTES:
+            continue
+        if path.lower() in seen_sel:
+            continue
+        seen_sel.add(path.lower())
+        item = _validate_entry(path)
+        total += item[1]
+        files.append(item)
+
+    files.sort(key=lambda item: item[0])
     return files
 
 
@@ -822,6 +937,17 @@ class OnlineDiscovery(SnapshotView):
         retrieval: str,
         basis: str,
     ) -> bool:
+        # Enforce package bounds and safe paths at the write boundary as well.
+        if len(file_payloads) > 16 or sum(len(data) for _, data in file_payloads) > _PACKAGE_BYTES:
+            raise DiscoveryError("package_quota")
+        seen_paths: set[str] = set()
+        for path, data in file_payloads:
+            _path(path)
+            if path.lower() in seen_paths:
+                raise DiscoveryError("unsafe_package_path")
+            seen_paths.add(path.lower())
+            if len(data) > _FILE_LIMIT:
+                raise DiscoveryError("package_quota")
         identity = hashlib.sha256(f"{repo}/{skill}".encode()).hexdigest()[:32]
         snapshot = self._snapshots / f"{identity}.sqlite"
         if snapshot.exists():
@@ -924,11 +1050,10 @@ class OnlineDiscovery(SnapshotView):
         else:
             for name in ("LICENSE", "LICENSE.md", "LICENSE.txt"):
                 candidates.append(name)
-            current = PurePosixPath(skill).parent
-            while current != PurePosixPath("."):
-                current = current.parent
-                for name in _LICENSE_FILENAMES:
-                    lic_path = (current / name).as_posix()
+            skill_dir = PurePosixPath(skill).parent
+            if skill_dir != PurePosixPath("."):
+                for name in ("LICENSE", "LICENSE.md", "LICENSE.txt"):
+                    lic_path = (skill_dir / name).as_posix()
                     if lic_path not in candidates:
                         candidates.append(lic_path)
         for lic_path in candidates:
@@ -945,20 +1070,65 @@ class OnlineDiscovery(SnapshotView):
             break
         return self._stage_and_publish(repo, revision, skill, payloads, retrieval="raw", basis=basis)
 
-    def _resolve_terms(self, query: str) -> list[str]:
+    def _resolve_terms(self, query: str, *, max_terms: int = 2) -> list[str]:
         # Never serialize, log, or transmit the raw user query.
         tokens = tokenize(query[:8192], include_stems=False)
-        matched = []
+        matched: list[str] = []
         for word in tokens:
             if word in self.topics and word not in matched:
                 matched.append(word)
-                if len(matched) >= 2:
+                if len(matched) >= max_terms:
                     break
         if matched:
             return matched
         if self.query_privacy == "sanitized_terms":
-            return _extract_sanitized_terms(query)
+            return _extract_sanitized_terms(query, max_terms=max_terms)
         return []
+
+    def _resolve_facet_terms(
+        self, query: str, *, missing_facets: Sequence[str] | None = None
+    ) -> list[tuple[str, list[str]]]:
+        if missing_facets:
+            facets = [f.strip() for f in missing_facets if isinstance(f, str) and f.strip()][:_MAX_FACETS]
+        else:
+            facets = list(extract_task_facets(query))[:_MAX_FACETS]
+        if not facets:
+            facets = [query]
+
+        per_facet_limit = 2
+        seen_terms: set[str] = set()
+        resolved: list[tuple[str, list[str]]] = []
+        for facet in facets:
+            if len(seen_terms) >= _MAX_SEARCH_TERMS:
+                break
+            raw_terms = self._resolve_terms(facet, max_terms=4)
+            if len(raw_terms) > per_facet_limit and self.query_privacy == "sanitized_terms":
+                # Prefer mid-clause proper nouns / tech acronyms (e.g. Kubernetes, React, FastAPI)
+                # over generic lowercase modifiers when choosing search terms for a facet.
+                words = [w.rstrip(".!?") for w in re.findall(r"[^\s,;:()\[\]{}'`\"]+", facet[:2048])]
+                proper = {
+                    w.lower()
+                    for idx, w in enumerate(words)
+                    if (idx > 0 and w[:1].isupper()) or any(c.isupper() for c in w[1:])
+                }
+                raw_terms = sorted(raw_terms, key=lambda t: (t not in proper, raw_terms.index(t)))[:per_facet_limit]
+            else:
+                raw_terms = raw_terms[:per_facet_limit]
+            unique_terms: list[str] = []
+            for term in raw_terms:
+                if term not in seen_terms:
+                    seen_terms.add(term)
+                    unique_terms.append(term)
+                    if len(seen_terms) >= _MAX_SEARCH_TERMS:
+                        break
+            if unique_terms:
+                resolved.append((facet, unique_terms))
+
+        if not resolved:
+            fallback = self._resolve_terms(query, max_terms=2)
+            if fallback:
+                resolved.append((query, fallback))
+        return resolved
 
     def _admit_from_repo(
         self,
@@ -966,16 +1136,27 @@ class OnlineDiscovery(SnapshotView):
         store: _MetadataStore,
         repo: str,
         slugs: set[str],
-        topic: str,
+        topics: Sequence[str],
         query_tokens: set[str],
         basis: str,
         remaining_packages: int,
+        remaining_attempts: int,
     ) -> tuple[int, int, list[str], str | None]:
         reasons: list[str] = []
         attempted = added = 0
         used_method: str | None = None
+        topic_set = {t for t in topics if t}
+        non_empty_slugs = sorted(s for s in slugs if s)
+        # When exact skill slugs are already known from metadata search, prefer lightweight
+        # selective raw retrieval first to avoid downloading multi-megabyte repo archives.
+        methods = list(self.retrieval_methods)
+        if non_empty_slugs and "raw" in methods and methods[0] != "raw":
+            methods = ["raw"] + [m for m in methods if m != "raw"]
 
-        for method in self.retrieval_methods:
+        for method in methods:
+            if added >= remaining_packages or attempted >= remaining_attempts:
+                break
+
             if method == "git_archive":
                 try:
                     revision = store.get_repo_revision(repo)
@@ -988,20 +1169,32 @@ class OnlineDiscovery(SnapshotView):
                         retrieval="git_archive", license_path=root_lic,
                     )
                     store.upsert_skills(repo, revision, index_rows)
-                    packages = _packages(repo, entries, slugs, topic, query_tokens)
-                    if not packages and index_rows:
+                    packages = _packages(
+                        repo, entries, slugs, topics, query_tokens,
+                        limit=max(remaining_attempts - attempted, _PACKAGE_LIMIT),
+                    )
+                    if len(packages) < remaining_packages and index_rows:
                         # Match against freshly parsed frontmatter tokens as well.
                         scored = []
-                        for path, name, _, _, toks in index_rows:
+                        existing = set(packages)
+                        for path, _, _, _, toks in index_rows:
+                            if path in existing:
+                                continue
                             row_toks = set(toks.split())
                             overlap = len(query_tokens & row_toks)
-                            if overlap >= 2 or (topic and topic in row_toks and overlap >= 1):
-                                scored.append((-overlap, path))
-                        packages = [p for _, p in sorted(scored)[:remaining_packages]]
+                            topic_hit = bool(topic_set & row_toks)
+                            if overlap >= 2 or (topic_hit and overlap >= 1):
+                                scored.append((-overlap, not topic_hit, path))
+                        for _, _, p in sorted(scored):
+                            packages.append(p)
+                            if len(packages) >= max(remaining_attempts - attempted, _PACKAGE_LIMIT):
+                                break
                     if not packages:
                         reasons.append("git_archive:no_matching_package")
                         return attempted, added, reasons, "git_archive"
-                    for skill in packages[:remaining_packages]:
+                    for skill in packages:
+                        if added >= remaining_packages or attempted >= remaining_attempts:
+                            break
                         attempted += 1
                         try:
                             if self._admit_zip(zf, repo, revision, skill, entries, basis=basis):
@@ -1016,32 +1209,76 @@ class OnlineDiscovery(SnapshotView):
                     continue
 
             elif method == "raw":
-                non_empty_slugs = sorted(s for s in slugs if s)
-                if not non_empty_slugs:
-                    continue
+                # Rank known slugs by relevance to facet topics and query tokens (not alphabetically).
+                def _slug_rank(slug: str) -> tuple[int, int, str]:
+                    s_toks = set(tokenize(slug, include_stems=False))
+                    t_hits = len(s_toks & topic_set)
+                    q_hits = len(s_toks & query_tokens)
+                    return (-t_hits, -q_hits, slug)
+
+                ranked_slugs = sorted((s for s in slugs if s), key=_slug_rank)
                 try:
                     revision = store.get_repo_revision(repo)
                     if revision is None:
                         revision = _git_ls_remote(net, repo, self.root)
                     store.put_repo_index(repo, revision, etag=None, skill_count=0, retrieval="raw")
-                    for slug in non_empty_slugs[:remaining_packages]:
-                        candidates = (f"skills/{slug}/SKILL.md", f"{slug}/SKILL.md", "SKILL.md")
+                    prefixes = (
+                        "skills/{slug}/SKILL.md",
+                        ".agents/skills/{slug}/SKILL.md",
+                        ".claude/skills/{slug}/SKILL.md",
+                    )
+                    owner_head = repo.split("/", 1)[0].split("-", 1)[0]
+                    preferred_prefix: str | None = None
+                    slug_list: list[str | None] = list(ranked_slugs)
+                    if not ranked_slugs or "" in slugs:
+                        slug_list.append(None)
+                    for slug in slug_list:
+                        if added >= remaining_packages or attempted >= remaining_attempts:
+                            break
+                        if slug is None:
+                            candidates = ("SKILL.md",)
+                        else:
+                            ordered_prefixes = ([preferred_prefix] + [p for p in prefixes if p != preferred_prefix]) if preferred_prefix else list(prefixes)
+                            slug_variants = [slug]
+                            if owner_head and slug.startswith(f"{owner_head}-") and len(slug) > len(owner_head) + 2:
+                                slug_variants.append(slug[len(owner_head) + 1:])
+                            candidates = tuple(
+                                p.format(slug=sv)
+                                for p in ordered_prefixes
+                                for sv in slug_variants
+                            )
+                        found_any_path = False
                         for skill_path in candidates:
+                            if added >= remaining_packages or attempted >= remaining_attempts:
+                                break
                             try:
                                 attempted += 1
                                 if self._admit_raw(net, repo, revision, skill_path, basis=basis):
                                     added += 1
                                 store.mark_admitted(repo, skill_path, revision)
                                 used_method = "raw"
+                                found_any_path = True
+                                if slug is not None and preferred_prefix is None:
+                                    for p in prefixes:
+                                        if p.format(slug=slug) == skill_path:
+                                            preferred_prefix = p
+                                            break
                                 break
                             except DiscoveryError as exc:
                                 if str(exc) == "not_found":
                                     attempted -= 1
                                     continue
+                                found_any_path = True
                                 reasons.append(f"package:{exc}")
                                 break
-                    if added > 0 or attempted > 0:
+                        # If the first slug missed all standard raw paths, stop probing raw for this repo
+                        # and fall through to git_archive/github_api instead of burning 404 requests.
+                        if not found_any_path and preferred_prefix is None and slug is not None:
+                            break
+                    if added > 0:
                         return attempted, added, reasons, used_method or "raw"
+                    if attempted > 0 and any(r == "package:security_rejected" for r in reasons):
+                        return attempted, added, reasons, "raw"
                 except DiscoveryError as exc:
                     reasons.append(f"raw:{exc}")
                     continue
@@ -1062,11 +1299,16 @@ class OnlineDiscovery(SnapshotView):
                         toks = " ".join(sorted(set(tokenize(name, include_stems=False))))
                         index_rows.append((p, name, "", "", toks))
                     store.upsert_skills(repo, revision, index_rows)
-                    packages = _packages(repo, entries, slugs, topic, query_tokens)
+                    packages = _packages(
+                        repo, entries, slugs, topics, query_tokens,
+                        limit=max(remaining_attempts - attempted, _PACKAGE_LIMIT),
+                    )
                     if not packages:
                         reasons.append("github:no_matching_package")
                         return attempted, added, reasons, "github_api"
-                    for skill in packages[:remaining_packages]:
+                    for skill in packages:
+                        if added >= remaining_packages or attempted >= remaining_attempts:
+                            break
                         attempted += 1
                         try:
                             if self._admit_github_api(net, repo, revision, skill, entries, basis=basis):
@@ -1092,9 +1334,10 @@ class OnlineDiscovery(SnapshotView):
         except (OSError, sqlite3.Error):
             return {"repos": 0, "skills": 0, "admitted": 0, "http_cache": 0}
 
-    def expand(self, query: str) -> dict:
+    def expand(self, query: str, *, missing_facets: Sequence[str] | None = None) -> dict:
         query_tokens = set(tokenize(query[:8192], include_stems=False))
-        terms = self._resolve_terms(query)
+        facet_terms = self._resolve_facet_terms(query, missing_facets=missing_facets)
+        all_terms = [term for _, ts in facet_terms for term in ts]
         net = _Network()
         try:
             self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -1105,28 +1348,69 @@ class OnlineDiscovery(SnapshotView):
                     net.store = store
 
                     # 1. Check reusable local metadata index BEFORE any external search API call.
-                    index_matches = store.search_skill_index(query_tokens, self.policy, limit=_PACKAGE_LIMIT)
-                    if index_matches:
-                        index_added = 0
-                        index_reasons: list[str] = []
-                        for repo, revision, skill_path in index_matches:
-                            allowed, basis = self.policy.evaluate(repo, installs=self.policy.min_installs)
-                            if not allowed:
-                                continue
-                            try:
-                                if "raw" in self.retrieval_methods:
+                    index_added = 0
+                    index_reasons: list[str] = []
+                    covered_facet_indices: set[int] = set()
+                    seen_index_targets: set[tuple[str, str, str]] = set()
+                    index_queries: list[tuple[int, set[str]]] = []
+                    if len(facet_terms) > 1:
+                        for idx, (facet_text, _) in enumerate(facet_terms):
+                            f_toks = set(tokenize(facet_text[:2048], include_stems=False))
+                            if f_toks:
+                                index_queries.append((idx, f_toks))
+                    else:
+                        index_queries.append((0, query_tokens))
+
+                    if "raw" in self.retrieval_methods:
+                        for idx, f_toks in index_queries:
+                            if index_added >= _PACKAGE_LIMIT:
+                                break
+                            per_limit = 2 if len(index_queries) > 1 else _PACKAGE_LIMIT
+                            for repo, revision, skill_path in store.search_skill_index(f_toks, self.policy, limit=per_limit):
+                                if index_added >= _PACKAGE_LIMIT:
+                                    break
+                                key = (repo, revision, skill_path)
+                                if key in seen_index_targets:
+                                    continue
+                                seen_index_targets.add(key)
+                                allowed, basis = self.policy.evaluate(repo, installs=self.policy.min_installs)
+                                if not allowed:
+                                    continue
+                                try:
                                     lic_path = store.get_repo_license_path(repo)
                                     if self._admit_raw(net, repo, revision, skill_path, basis=basis, license_path=lic_path):
                                         index_added += 1
+                                        covered_facet_indices.add(idx)
                                     store.mark_admitted(repo, skill_path, revision)
-                            except DiscoveryError as exc:
-                                index_reasons.append(f"index:{exc}")
-                                if str(exc) in {
-                                    "license_rejected", "security_rejected", "provenance_rejected",
-                                    "parse_rejected", "package_quota", "unsafe_package_path",
-                                    "unsafe_package_file", "nested_or_invalid_package", "not_found",
-                                }:
-                                    store.mark_rejected(repo, skill_path, revision)
+                                except DiscoveryError as exc:
+                                    index_reasons.append(f"index:{exc}")
+                                    if str(exc) in {
+                                        "license_rejected", "security_rejected", "provenance_rejected",
+                                        "parse_rejected", "package_quota", "unsafe_package_path",
+                                        "unsafe_package_file", "nested_or_invalid_package", "not_found",
+                                    }:
+                                        store.mark_rejected(repo, skill_path, revision)
+
+                    remaining_facets = [
+                        ft for idx, ft in enumerate(facet_terms) if idx not in covered_facet_indices
+                    ]
+                    if index_added > 0 and (len(facet_terms) <= 1 or not remaining_facets):
+                        return {
+                            "status": "updated_from_index",
+                            "reasons": sorted(set(index_reasons)),
+                            "requests": net.requests,
+                            "github_api_requests": net.github_api_requests,
+                            "response_bytes": net.bytes,
+                            "cache_hits": net.cache_hits,
+                            "revalidated_hits": net.revalidated_hits,
+                            "dedup_hits": net.dedup_hits,
+                            "index_hits": index_added,
+                            "rate_limited_providers": store.rate_limited_providers(),
+                        }
+
+                    active_facets = remaining_facets if index_added > 0 else facet_terms
+                    active_terms = [term for _, ts in active_facets for term in ts]
+                    if not active_terms:
                         if index_added > 0:
                             return {
                                 "status": "updated_from_index",
@@ -1140,8 +1424,6 @@ class OnlineDiscovery(SnapshotView):
                                 "index_hits": index_added,
                                 "rate_limited_providers": store.rate_limited_providers(),
                             }
-
-                    if not terms:
                         return {
                             "status": "no_public_topic",
                             "requests": net.requests,
@@ -1154,9 +1436,22 @@ class OnlineDiscovery(SnapshotView):
                             "rate_limited_providers": store.rate_limited_providers(),
                         }
 
-                    topic = terms[0]
-                    held = db.execute("SELECT expires, hits, reasons FROM search WHERE topic = ?", (topic,)).fetchone()
+                    cache_key = active_terms[0] if len(active_terms) == 1 else "+".join(sorted(active_terms))
+                    held = db.execute("SELECT expires, hits, reasons FROM search WHERE topic = ?", (cache_key,)).fetchone()
                     if held and held[0] > time.time():
+                        if index_added > 0:
+                            return {
+                                "status": "updated_from_index",
+                                "reasons": sorted(set(index_reasons + json.loads(held[2]))),
+                                "requests": net.requests,
+                                "github_api_requests": net.github_api_requests,
+                                "response_bytes": net.bytes,
+                                "cache_hits": net.cache_hits + 1,
+                                "revalidated_hits": net.revalidated_hits,
+                                "dedup_hits": net.dedup_hits,
+                                "index_hits": index_added,
+                                "rate_limited_providers": store.rate_limited_providers(),
+                            }
                         return {
                             "status": "cached_attempt",
                             "reasons": json.loads(held[2]),
@@ -1170,24 +1465,29 @@ class OnlineDiscovery(SnapshotView):
                             "rate_limited_providers": store.rate_limited_providers(),
                         }
 
-                    hits, reasons, added, retrieval_used = self._discover(net, store, terms, query_tokens)
+                    hits, reasons, added, retrieval_used = self._discover(
+                        net, store, active_facets, query_tokens,
+                        package_budget=max(1, _PACKAGE_LIMIT - index_added),
+                    )
                     ttl = _SEARCH_TTL_MISS if (reasons and not added) or not added else _SEARCH_TTL_OK
                     db.execute(
                         "INSERT OR REPLACE INTO search VALUES (?, ?, ?, ?)",
-                        (topic, time.time() + ttl, json.dumps(hits), json.dumps(reasons)),
+                        (cache_key, time.time() + ttl, json.dumps(hits), json.dumps(reasons)),
                     )
                     db.execute("DELETE FROM search WHERE expires < ?", (time.time(),))
-                    status = "updated" if added else ("no_verified_package" if hits else "no_approved_match")
+                    total_added = index_added + added
+                    all_reasons = sorted(set(index_reasons + reasons))
+                    status = "updated" if total_added else ("no_verified_package" if hits else "no_approved_match")
                     payload = {
                         "status": status,
-                        "reasons": reasons,
+                        "reasons": all_reasons,
                         "requests": net.requests,
                         "github_api_requests": net.github_api_requests,
                         "response_bytes": net.bytes,
                         "cache_hits": net.cache_hits,
                         "revalidated_hits": net.revalidated_hits,
                         "dedup_hits": net.dedup_hits,
-                        "index_hits": 0,
+                        "index_hits": index_added,
                         "rate_limited_providers": store.rate_limited_providers(),
                     }
                     if retrieval_used:
@@ -1205,57 +1505,166 @@ class OnlineDiscovery(SnapshotView):
         self,
         net: _Network,
         store: _MetadataStore,
-        terms: list[str],
+        facet_terms: list[tuple[str, list[str]]],
         query_tokens: set[str],
+        *,
+        package_budget: int = _PACKAGE_LIMIT,
     ) -> tuple[dict[str, list[str]], list[str], int, set[str]]:
         matches: dict[str, set[str]] = {}
         repo_meta: dict[str, tuple[int, str]] = {}
+        repo_facets: dict[str, set[int]] = {}
         reasons: list[str] = []
         # Prefer non-GitHub-API providers (skills.sh) before GitHub Search API.
         ordered_providers = sorted(self.providers, key=lambda p: (p == "github", self.providers.index(p)))
-        primary_topic = terms[0]
+        all_terms = [term for _, ts in facet_terms for term in ts]
+        searched_github_terms: set[str] = set()
 
-        for provider in ordered_providers:
-            # In v2, skip GitHub Search API when an earlier provider already supplied eligible repos.
-            if self.schema == "openskillmapper.discovery/v2" and provider == "github" and len(matches) > 0:
-                break
-            for term in terms:
+        def _run_provider_terms(provider: str, pairs: list[tuple[int, str]]) -> list[str]:
+            newly_discovered: list[str] = []
+            for f_idx, term in pairs:
+                if provider == "github":
+                    if term in searched_github_terms:
+                        continue
+                    searched_github_terms.add(term)
                 try:
                     for repo, slug, installs in _search(net, provider, term):
                         allowed, basis = self.policy.evaluate(repo, installs=installs)
                         if not allowed:
                             continue
+                        is_new = repo not in matches
                         matches.setdefault(repo, set()).add(slug)
+                        repo_facets.setdefault(repo, set()).add(f_idx)
                         prev_inst, prev_basis = repo_meta.get(repo, (-1, basis))
                         if installs > prev_inst or prev_basis == "policy" and basis != "policy":
                             repo_meta[repo] = (max(installs, prev_inst), basis if prev_basis == "policy" else prev_basis)
+                        if is_new:
+                            newly_discovered.append(repo)
                 except DiscoveryError as exc:
                     reasons.append(f"{provider}:{exc}")
                     if str(exc) in {"rate_limited", "rate_limited_cooldown", "network_budget", "network_unavailable"}:
                         break
+            return newly_discovered
 
-        attempted = added = 0
+        def _rank_candidates(candidates: Sequence[str], *, limit: int) -> list[str]:
+            term_set = set(all_terms)
+
+            def _slug_rel(name: str) -> int:
+                best = 0
+                for slug in matches.get(name, ()):
+                    if not slug:
+                        continue
+                    s_toks = set(tokenize(slug, include_stems=False))
+                    best = max(best, len(s_toks & term_set))
+                return best
+
+            def _key(name: str) -> tuple[bool, bool, bool, int, str]:
+                return (
+                    repo_meta[name][1] == "policy",
+                    _slug_rel(name) == 0,
+                    matches[name] == {""},
+                    -repo_meta[name][0],
+                    name,
+                )
+
+            sorted_all = sorted(candidates, key=_key)
+            if len(facet_terms) <= 1:
+                return sorted_all[:limit]
+            # Round-robin across facets so multi-facet queries don't spend all slots on one facet.
+            selected: list[str] = []
+            seen_repos: set[str] = set()
+            by_facet: dict[int, list[str]] = {}
+            for repo in sorted_all:
+                for f_idx in sorted(repo_facets.get(repo, ())):
+                    by_facet.setdefault(f_idx, []).append(repo)
+            pos = {f_idx: 0 for f_idx in by_facet}
+            while len(selected) < limit:
+                progressed = False
+                for f_idx in sorted(by_facet):
+                    bucket = by_facet[f_idx]
+                    while pos[f_idx] < len(bucket) and bucket[pos[f_idx]] in seen_repos:
+                        pos[f_idx] += 1
+                    if pos[f_idx] < len(bucket):
+                        repo = bucket[pos[f_idx]]
+                        pos[f_idx] += 1
+                        seen_repos.add(repo)
+                        selected.append(repo)
+                        progressed = True
+                        if len(selected) >= limit:
+                            break
+                if not progressed:
+                    break
+            for repo in sorted_all:
+                if len(selected) >= limit:
+                    break
+                if repo not in seen_repos:
+                    seen_repos.add(repo)
+                    selected.append(repo)
+            return selected
+
+        all_pairs = [(idx, term) for idx, (_, ts) in enumerate(facet_terms) for term in ts]
+        for provider in ordered_providers:
+            if self.schema == "openskillmapper.discovery/v2" and provider == "github":
+                covered = {f_idx for fset in repo_facets.values() for f_idx in fset}
+                missing_pairs = [(idx, term) for idx, term in all_pairs if idx not in covered]
+                if not missing_pairs:
+                    continue
+                _run_provider_terms(provider, missing_pairs)
+            else:
+                _run_provider_terms(provider, all_pairs)
+
+        attempted = added = repos_with_additions = 0
         retrieval_used: set[str] = set()
-        ranked_repos = sorted(
-            matches,
-            key=lambda name: (
-                repo_meta[name][1] == "policy",
-                matches[name] == {""},
-                -repo_meta[name][0],
-                name,
-            ),
-        )[:_REPO_LIMIT]
-        for repo in ranked_repos:
-            remaining = _PACKAGE_LIMIT - attempted
-            if remaining <= 0:
-                break
-            _, basis = repo_meta[repo]
-            repo_attempted, repo_added, repo_reasons, method = self._admit_from_repo(
-                net, store, repo, matches[repo], primary_topic, query_tokens, basis, remaining
-            )
-            attempted += repo_attempted
-            added += repo_added
-            reasons.extend(repo_reasons)
-            if method:
-                retrieval_used.add(method)
+        tried_repos: set[str] = set()
+
+        per_repo_cap = (
+            max(1, (package_budget + len(facet_terms) - 1) // len(facet_terms))
+            if len(facet_terms) > 1
+            else package_budget
+        )
+
+        def _admit_candidates(candidates: Sequence[str]) -> None:
+            nonlocal attempted, added, repos_with_additions
+            for repo in candidates:
+                if added >= package_budget or attempted >= _MAX_PACKAGE_ATTEMPTS or repos_with_additions >= _REPO_LIMIT:
+                    break
+                if repo in tried_repos:
+                    continue
+                tried_repos.add(repo)
+                _, basis = repo_meta[repo]
+                r_facets = repo_facets.get(repo, set())
+                r_terms = [t for idx, (_, ts) in enumerate(facet_terms) if idx in r_facets for t in ts] or all_terms
+                repo_attempted, repo_added, repo_reasons, method = self._admit_from_repo(
+                    net,
+                    store,
+                    repo,
+                    matches[repo],
+                    r_terms,
+                    query_tokens,
+                    basis,
+                    min(package_budget - added, per_repo_cap),
+                    _MAX_PACKAGE_ATTEMPTS - attempted,
+                )
+                attempted += repo_attempted
+                added += repo_added
+                if repo_added > 0:
+                    repos_with_additions += 1
+                reasons.extend(repo_reasons)
+                if method:
+                    retrieval_used.add(method)
+
+        _admit_candidates(_rank_candidates(list(matches), limit=_MAX_REPO_CANDIDATES))
+
+        # Provider fallback in v2: if earlier provider repos failed admission, query GitHub for remaining terms.
+        if (
+            self.schema == "openskillmapper.discovery/v2"
+            and "github" in ordered_providers
+            and added == 0
+            and attempted < _MAX_PACKAGE_ATTEMPTS
+        ):
+            remaining_pairs = [(idx, term) for idx, term in all_pairs if term not in searched_github_terms]
+            if remaining_pairs:
+                new_repos = _run_provider_terms("github", remaining_pairs)
+                if new_repos:
+                    _admit_candidates(_rank_candidates(new_repos, limit=_MAX_REPO_CANDIDATES))
+
         return {repo: sorted(slugs) for repo, slugs in matches.items()}, sorted(set(reasons)), added, retrieval_used
