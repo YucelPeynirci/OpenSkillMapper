@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from openskillmapper.index import HybridSkillIndex, tokenize
+from openskillmapper.index import HybridSkillIndex, capability_terms, tokenize
 from openskillmapper.models import CompositionPlan, MatchResult, RuntimeEnvironment, SkillRecord
 
 # Split compound tasks only on clause boundaries (not prepositions like 'with').
@@ -78,6 +78,9 @@ def compose_skills(
     if not facets:
         return CompositionPlan(query=query, facets=(), selected=(), token_budget=token_budget)
 
+    facet_reqs = [capability_terms(facet) for facet in facets]
+    all_cap_terms = set(t for req in facet_reqs for t in req)
+
     candidate_map: dict[str, MatchResult] = {}
     facet_hits: dict[str, set[int]] = {}
 
@@ -91,52 +94,24 @@ def compose_skills(
         candidate_map[res.skill.skill_id] = res
         facet_hits.setdefault(res.skill.skill_id, set())
 
-    # Only run per-facet searches for genuinely multi-clause compound queries.
+    # For multi-facet queries, search each facet independently so secondary facets are not diluted.
     if len(facets) >= 2:
         for facet_idx, facet in enumerate(facets):
-            facet_toks = tokenize(facet, include_stems=False)
+            req = facet_reqs[facet_idx]
             facet_results = index.search(
                 facet,
                 top_k=max(4, max_skills * 2),
                 env=env,
-                min_score=max(0.01, min_score * 0.75),
+                min_score=min_score,
             )
-            for rank, res in enumerate(facet_results):
+            for res in facet_results:
                 sid = res.skill.skill_id
-                existing = candidate_map.get(sid)
-                # Secondary facets in long queries often dilute whole-query scores; allow strong per-facet evidence.
-                facet_score_floor = max(0.01, min_score * 0.75) if existing is not None else min_score
-                min_sem = 0.10 if existing is not None else 0.14
-                short_facet = len(facet_toks) <= 3
-                lexical_ok = (
-                    len(res.matched_terms) >= 2
-                    or res.metadata_boost >= 0.10
-                    or (short_facet and len(res.matched_terms) >= 1 and (res.metadata_boost >= 0.06 or res.score >= facet_score_floor + 0.05))
-                )
-                strong_facet_hit = (
-                    res.score >= facet_score_floor
-                    and lexical_ok
-                    and res.semantic_score >= min_sem
-                )
-                if not strong_facet_hit:
+                if req and not index.covered_capability_terms(sid, req):
                     continue
-                if rank < 2 or res.score >= max(min_score + 0.06, 0.40):
-                    facet_hits.setdefault(sid, set()).add(facet_idx)
-                if existing is None:
+                facet_hits.setdefault(sid, set()).add(facet_idx)
+                existing = candidate_map.get(sid)
+                if existing is None or res.score > existing.score:
                     candidate_map[sid] = res
-                elif res.score > existing.score:
-                    blended = max(existing.score, res.score) + 0.08 * min(existing.score, res.score)
-                    candidate_map[sid] = MatchResult(
-                        skill=res.skill,
-                        score=blended,
-                        bm25_score=max(existing.bm25_score, res.bm25_score),
-                        semantic_score=max(existing.semantic_score, res.semantic_score),
-                        dense_score=max(existing.dense_score, res.dense_score),
-                        metadata_boost=max(existing.metadata_boost, res.metadata_boost),
-                        matched_terms=tuple(sorted(set(existing.matched_terms) | set(res.matched_terms))),
-                        eligible=existing.eligible and res.eligible,
-                        ineligibility_reasons=existing.ineligibility_reasons or res.ineligibility_reasons,
-                    )
 
     # Filter out low-relevance noise before greedy selection (supports clean no-skill abstention).
     if candidate_map:
@@ -144,7 +119,7 @@ def compose_skills(
         rel_floor = top_score * max(0.0, min_relative_score)
         filtered: dict[str, MatchResult] = {}
         for sid, cand in candidate_map.items():
-            if cand.score < min_score:
+            if cand.score < min_score or not index.covered_capability_terms(sid, all_cap_terms):
                 continue
             if cand.score < rel_floor and not facet_hits.get(sid):
                 continue
@@ -164,11 +139,15 @@ def compose_skills(
         sid: set(tokenize(f"{m.skill.name} {m.skill.description} {' '.join(m.skill.tags)}"))
         for sid, m in candidate_map.items()
     }
+    cand_caps: dict[str, set[str]] = {
+        sid: index.covered_capability_terms(sid, all_cap_terms)
+        for sid in candidate_map
+    }
 
     selected: list[MatchResult] = []
     selected_names: set[str] = set()
     covered_facets: set[int] = set()
-    covered_terms: set[str] = set()
+    covered_cap_terms: set[str] = set()
     excluded_conflicts: list[dict[str, str]] = []
     excluded_budget: list[str] = []
     rationale: list[str] = []
@@ -227,7 +206,7 @@ def compose_skills(
                 continue
 
             new_facets = facet_hits.get(sid, set()) - covered_facets
-            new_terms = set(cand.matched_terms) - covered_terms
+            new_cap_terms = cand_caps[sid] - covered_cap_terms
 
             synergy = 0.0
             for prev in selected:
@@ -236,7 +215,7 @@ def compose_skills(
                     break
 
             # Marginal value gate: do not fill a fixed quota with redundant/tangential skills.
-            if selected and not new_facets and synergy == 0.0 and len(new_terms) < 2:
+            if selected and not new_facets and not new_cap_terms and synergy == 0.0:
                 excluded_conflicts.append({
                     "skill_id": sid,
                     "reason": "insufficient marginal coverage over already-selected skills",
@@ -245,7 +224,7 @@ def compose_skills(
                 continue
 
             facet_gain = 0.28 * len(new_facets)
-            term_gain = 0.04 * min(4, len(new_terms)) if selected else 0.0
+            term_gain = 0.08 * min(4, len(new_cap_terms)) if selected else 0.0
             utility = cand.score + facet_gain + term_gain + synergy - (diversity_penalty * max_overlap)
 
             if utility > best_utility:
@@ -266,18 +245,29 @@ def compose_skills(
         selected_names.add(chosen.skill.name.strip().lower())
         used_tokens += chosen.skill.token_estimate
         covered_facets |= facet_hits.get(best_sid, set())
-        covered_terms |= set(chosen.matched_terms)
+        covered_cap_terms |= cand_caps[best_sid]
         rationale.append(best_note)
         remaining.remove(best_sid)
 
-    if len(facets) == 1:
-        if selected:
-            covered_facets.add(0)
-        coverage_ratio = 1.0 if selected else 0.0
-    else:
-        coverage_ratio = len(covered_facets) / len(facets) if facets else 0.0
+    # Compute capability-based coverage per facet (same rule for single- and multi-facet queries).
+    facet_scores: list[float] = []
+    uncovered_list: list[str] = []
+    for idx, facet in enumerate(facets):
+        req = facet_reqs[idx]
+        if not selected or not req:
+            facet_scores.append(0.0)
+            uncovered_list.append(facet)
+            continue
+        sat = set()
+        for m in selected:
+            sat |= index.covered_capability_terms(m.skill.skill_id, req)
+        ratio = len(sat) / len(req)
+        facet_scores.append(ratio)
+        if ratio < 1.0:
+            uncovered_list.append(facet)
 
-    uncovered = tuple(facet for idx, facet in enumerate(facets) if idx not in covered_facets)
+    coverage_ratio = sum(facet_scores) / len(facets) if facets else 0.0
+    uncovered = tuple(uncovered_list)
 
     return CompositionPlan(
         query=query,

@@ -27,6 +27,25 @@ _STOPWORDS = frozenset({
     "will", "with", "work", "would", "you", "your",
 })
 
+_GENERIC_TERMS = frozenset({
+    "agent", "app", "application", "applications", "apps", "approach",
+    "assistant", "basic", "build", "building", "code", "coding", "component",
+    "components", "config", "configuration", "configure", "custom",
+    "developer", "developers", "development", "engineer", "engineering",
+    "expert", "feature", "features", "framework", "frameworks", "general",
+    "guide", "guides", "handbook", "helper", "implement", "implementation",
+    "library", "libraries", "manage", "management", "manual", "method",
+    "methods", "module", "modules", "package", "packages", "pattern",
+    "patterns", "platform", "platforms", "practice", "practices",
+    "principle", "principles", "process", "production", "professional",
+    "program", "programmer", "programming", "project", "projects",
+    "reference", "service", "services", "setup", "skill", "skills",
+    "software", "solution", "solutions", "specialist", "standard",
+    "standards", "strategy", "system", "systems", "tasks", "technique",
+    "techniques", "template", "templates", "tool", "toolkit", "tools",
+    "tutorial", "workflow", "workflows", "working", "write", "writing",
+})
+
 # Compact domain synonym expansion for zero-API local semantic recall
 _SYNONYM_GROUPS: tuple[frozenset[str], ...] = (
     frozenset({"game", "gameplay", "playtest", "canvas", "webgl", "threejs", "arcade"}),
@@ -118,10 +137,42 @@ def char_ngrams(text: str, n: int = 3) -> list[str]:
     return grams
 
 
-def expand_query_terms(tokens: Iterable[str], *, raw_tokens: set[str] | None = None) -> dict[str, float]:
+def is_generic_term(token: str) -> bool:
+    """Return True for domain-agnostic scaffold words (e.g. 'development', 'guide', 'app')."""
+    low = token.lower()
+    return low in _GENERIC_TERMS or _stem(low) in _GENERIC_TERMS
+
+
+def capability_terms(text: str) -> list[str]:
+    """Return deduplicated specific capability tokens from text (falling back to all tokens if none)."""
+    if not text:
+        return []
+    raw: list[str] = []
+    for tok in _TOKEN_RE.findall(text.lower()):
+        if tok in _STOPWORDS:
+            continue
+        if "-" in tok or "_" in tok:
+            parts = [p for p in re.split(r"[-_]+", tok) if len(p) >= 2 and p not in _STOPWORDS]
+            raw.extend(parts or [tok])
+        else:
+            raw.append(tok)
+    deduped = list(dict.fromkeys(raw))
+    specific = [t for t in deduped if not is_generic_term(t)]
+    return specific or deduped
+
+
+def expand_query_terms(
+    tokens: Iterable[str],
+    *,
+    raw_tokens: set[str] | None = None,
+    downweight_generic: bool = False,
+) -> dict[str, float]:
     """Return weighted query terms including lightweight synonym expansion."""
     weights: dict[str, float] = {}
     for tok in tokens:
+        if downweight_generic and is_generic_term(tok):
+            weights[tok] = max(weights.get(tok, 0.0), 0.15)
+            continue
         base_w = 1.0 if (raw_tokens is None or tok in raw_tokens) else 0.5
         weights[tok] = max(weights.get(tok, 0.0), base_w)
         for syn in _SYNONYM_MAP.get(tok, ()):
@@ -246,6 +297,23 @@ class HybridSkillIndex:
 
     def all_skills(self) -> list[SkillRecord]:
         return list(self._skills.values())
+
+    def covered_capability_terms(self, skill_id: str, terms: Iterable[str]) -> set[str]:
+        """Count concrete lexical evidence; related retrieval terms do not prove coverage."""
+        if self._dirty:
+            self.build()
+        doc = self._docs.get(skill_id)
+        if doc is None:
+            return set()
+        doc_terms = doc.term_counts
+        covered: set[str] = set()
+        for tok in terms:
+            if (
+                tok in doc_terms
+                or _stem(tok) in doc_terms
+            ):
+                covered.add(tok)
+        return covered
 
     def build(self) -> None:
         """Build or rebuild BM25, TF-IDF semantic, inverted postings, and optional dense indexes."""
@@ -391,20 +459,42 @@ class HybridSkillIndex:
         q_raw_tokens = tokenize(query, include_stems=False)
         q_tokens = tokenize(query, include_stems=True)
         q_base_set = set(q_tokens)
-        q_weights = expand_query_terms(q_tokens, raw_tokens=set(q_raw_tokens))
-        q_ngrams = char_ngrams(query, n=3)
+        q_specific_raw = capability_terms(query)
+        has_specific = any(not is_generic_term(t) for t in q_raw_tokens)
+        q_weights = expand_query_terms(
+            q_tokens,
+            raw_tokens=set(q_raw_tokens),
+            downweight_generic=has_specific,
+        )
+        q_ngrams = char_ngrams(" ".join(q_specific_raw) if has_specific else query, n=3)
+
+        q_specific_stems: set[str] = set()
+        q_specific_expanded: set[str] = set()
+        if has_specific:
+            for tok in q_specific_raw:
+                st = _stem(tok)
+                q_specific_stems.add(tok)
+                q_specific_stems.add(st)
+                q_specific_expanded.add(tok)
+                q_specific_expanded.add(st)
+                q_specific_expanded.update(_SYNONYM_MAP.get(tok, ()))
+                q_specific_expanded.update(_SYNONYM_MAP.get(st, ()))
 
         # 1. BM25 accumulation via inverted posting lists
         bm25_scores: dict[int, float] = {}
         matched_map: dict[int, list[str]] = {}
+        specific_hits: set[int] = set()
         bm25_postings = self._bm25_postings
         for term, q_w in q_weights.items():
             postings = bm25_postings.get(term)
             if not postings:
                 continue
             is_base = term in q_base_set
+            is_specific = term in q_specific_expanded
             for doc_idx, doc_w in postings:
                 bm25_scores[doc_idx] = bm25_scores.get(doc_idx, 0.0) + q_w * doc_w
+                if is_specific:
+                    specific_hits.add(doc_idx)
                 if is_base:
                     mlist = matched_map.get(doc_idx)
                     if mlist is None:
@@ -413,13 +503,24 @@ class HybridSkillIndex:
                         mlist.append(term)
 
         # 2. Sparse TF-IDF semantic cosine via unit-normalized inverted posting lists
+        # Include OOV base query features in q_norm so missing capability terms properly reduce similarity.
+        n_docs = max(1, len(self._doc_list))
+        eff_n = max(n_docs, 20)
+        oov_idf = math.log(eff_n + 1.0) + 1.0
         q_sem: dict[str, float] = {}
+        oov_norm_sq = 0.0
         tfidf_idf = self._tfidf_idf
+        q_specific_raw_set = set(q_specific_raw)
         for tok, w in q_weights.items():
             feat = f"w:{tok}"
             idf = tfidf_idf.get(feat)
             if idf is not None:
                 q_sem[feat] = q_sem.get(feat, 0.0) + w * idf
+            elif tok in q_specific_raw_set:
+                # Penalize OOV specific terms when neither the term, its stem, nor a synonym exists in the catalog.
+                st = _stem(tok)
+                if f"w:{st}" not in tfidf_idf and not any(f"w:{s}" in tfidf_idf for s in _SYNONYM_MAP.get(tok, ())):
+                    oov_norm_sq += (w * oov_idf) ** 2
         for g in q_ngrams:
             feat = f"g:{g}"
             idf = tfidf_idf.get(feat)
@@ -428,7 +529,7 @@ class HybridSkillIndex:
 
         sem_scores: dict[int, float] = {}
         if q_sem:
-            q_norm = math.sqrt(sum(v * v for v in q_sem.values()))
+            q_norm = math.sqrt(sum(v * v for v in q_sem.values()) + oov_norm_sq)
             if q_norm > 0.0:
                 inv_q_norm = 1.0 / q_norm
                 tfidf_postings = self._tfidf_postings
@@ -453,11 +554,10 @@ class HybridSkillIndex:
 
         raw_scored: list[tuple[_IndexedDoc, float, float, float, float, tuple[str, ...], bool, tuple[str, ...]]] = []
         q_raw_set = set(q_raw_tokens)
-        q_denom = max(1, len(q_base_set))
-        n_docs = max(1, len(doc_list))
-        eff_n = max(n_docs, 20)
+        meta_q_set = q_specific_stems if has_specific else q_base_set
+        meta_denom = max(1, min(len(q_specific_raw) if has_specific else len(q_base_set), 6))
         max_idf = math.log(((eff_n + 0.5) / 0.5) + 1.0)
-        ref_tokens = [tok for tok in q_raw_set if "-" not in tok and "_" not in tok] or list(q_raw_set)
+        ref_tokens = q_specific_raw if has_specific else ([tok for tok in q_raw_set if "-" not in tok and "_" not in tok] or list(q_raw_set))
         ref_idfs = sorted((self._bm25_idf.get(tok, max_idf) for tok in ref_tokens), reverse=True)[:6]
         q_bm25_ref = sum(idf * (self._k1 + 1.0) for idf in ref_idfs)
         bm25_scale = max(1.0, 0.45 * q_bm25_ref)
@@ -478,10 +578,14 @@ class HybridSkillIndex:
             if q_dense is not None and doc.dense_vec is not None:
                 dense = _cosine_dense(q_dense, doc.dense_vec)
 
-            name_hits = len(q_base_set & doc.name_tokens)
-            tag_hits = len(q_base_set & doc.tag_tokens)
-            trig_hits = len(q_base_set & doc.trigger_tokens)
-            meta_boost = min(0.28, (0.20 * name_hits + 0.12 * tag_hits + 0.12 * trig_hits) / min(q_denom, 6))
+            # Reject generic-only matches when the query specifies concrete capability terms.
+            if has_specific and doc_idx not in specific_hits and sem < 0.30 and dense < 0.45:
+                continue
+
+            name_hits = len(meta_q_set & doc.name_tokens)
+            tag_hits = len(meta_q_set & doc.tag_tokens)
+            trig_hits = len(meta_q_set & doc.trigger_tokens)
+            meta_boost = min(0.28, (0.20 * name_hits + 0.12 * tag_hits + 0.12 * trig_hits) / meta_denom)
 
             if len(doc.name_lower) >= 3 and re.search(
                 rf"(?<![a-z0-9]){re.escape(doc.name_lower)}(?![a-z0-9])", query_lower

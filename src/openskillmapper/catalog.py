@@ -14,7 +14,7 @@ from typing import Any, Iterable
 
 from openskillmapper.composer import compose_skills
 from openskillmapper.installer import InstallError, skill_is_intact, verify_skill_files
-from openskillmapper.index import DenseEmbedder, HybridSkillIndex, tokenize
+from openskillmapper.index import DenseEmbedder, HybridSkillIndex, capability_terms, tokenize
 from openskillmapper.license_gate import evaluate_license
 from openskillmapper.models import (
     CompositionPlan,
@@ -52,18 +52,22 @@ class _VerifiedIndex:
         self._is_usable = is_usable
         self._online_ids = online_ids
 
+    def covered_capability_terms(self, skill_id: str, terms: Iterable[str]) -> set[str]:
+        return self._index.covered_capability_terms(skill_id, terms)
+
     def search(self, query: str, *, top_k: int = 8, **kwargs: Any) -> list[MatchResult]:
         total = len(self._index)
         n = max(1, top_k)
-        terms = set(tokenize(query, include_stems=False)) if self._online_ids else set()
+        terms = set(capability_terms(query)) if self._online_ids else set()
         while True:
             results = self._index.search(query, top_k=n, **kwargs)
             good = []
             for match in results:
                 skill = match.skill
                 if skill.skill_id in self._online_ids:
-                    metadata = set(tokenize(f"{skill.name} {skill.description}", include_stems=False))
-                    if len(terms & metadata) < min(2, len(terms)) or not terms:
+                    metadata = set(tokenize(f"{skill.name} {skill.description}", include_stems=True))
+                    min_hits = 2 if len(terms) >= 3 else 1
+                    if not terms or len(terms & metadata) < min_hits:
                         continue
                 if self._is_usable(skill):
                     good.append(match)
