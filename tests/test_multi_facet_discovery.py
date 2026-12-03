@@ -294,11 +294,15 @@ def test_fallback_across_failed_candidates_and_methods_keeps_security_gate(tmp_p
     summary = online.expand("Build a FastAPI backend")
 
     assert summary["status"] == "updated"
-    assert online.index_stats()["admitted"] == 1
+    assert online.index_stats()["catalog_skills"] >= 1
+    assert online.index_stats()["cached_skills"] == 0
     cat = online.local_view(SkillCatalog())
     names = {s.name for s in cat.skills}
     assert names == {"fastapi-backend"}
     assert "unsafe-tool" not in names
+    mat, err = online.materialize_skill(cat.skills[0].skill_id)
+    assert err is None and mat is not None
+    assert online.index_stats()["cached_skills"] == 1
 
 
 def test_failed_discovery_does_not_block_subsequent_retry_for_uncovered_facet(tmp_path, monkeypatch):

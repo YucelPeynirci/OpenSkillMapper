@@ -1,8 +1,9 @@
 """Opt-in, policy-gated public skill discovery with caching and local metadata indexing."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 import hashlib
 from http.client import HTTPException
@@ -10,24 +11,36 @@ import io
 import json
 from pathlib import Path, PurePosixPath
 import re
+import secrets
 import shutil
 import sqlite3
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 import zipfile
 
-from . import __version__
 from .catalog import SkillCatalog
 from .demand import SnapshotView
 from .index import parse_queries, tokenize
-from .license_gate import _LICENSE_FILENAMES
-from .models import LicensePolicy, TrustedSource, TrustTier
-from .parser import SKILL_FILENAMES, parse_yaml_subset
+from .installer import skill_is_intact
+from .license_gate import _LICENSE_FILENAMES, _detect_license_from_text, evaluate_license
+from .models import (
+    LicenseCategory,
+    LicensePolicy,
+    LicenseVerdict,
+    ProvenanceRecord,
+    SecurityReport,
+    SkillRecord,
+    TrustedSource,
+    TrustTier,
+)
+from .parser import SKILL_FILENAMES, _normalize_skill_id, parse_yaml_subset
+from .security_gate import audit_skill
 from .sources import _git
 
 _REPO = re.compile(r"[a-z0-9][a-z0-9-]{0,38}/[a-z0-9_][a-z0-9_.-]{0,99}")
@@ -44,7 +57,11 @@ _RETRIEVAL_METHODS = {"git_archive", "raw", "github_api"}
 _QUERY_PRIVACY_MODES = {"strict_topics", "sanitized_terms"}
 _TRUST_MODES = {"allowlist", "policy"}
 
-_CACHE_LIMIT = 128
+_DEFAULT_CACHE_MAX_SKILLS = 128
+_DEFAULT_CACHE_MAX_BYTES = 64 * 1024 * 1024
+_CACHE_LIMIT = _DEFAULT_CACHE_MAX_SKILLS
+_CACHE_SCHEMA_VERSION = "cache/v1"
+_SQLITE_BUSY_TIMEOUT_MS = 5000
 _SEARCH_LIMIT = 24
 _REPO_LIMIT = 3
 _MAX_REPO_CANDIDATES = 8
@@ -191,8 +208,82 @@ def _parse_rate_limit_cooldown(headers, now: float) -> float:
     return 300.0
 
 
+def _connect_db(db_path: Path, *, timeout_ms: int = _SQLITE_BUSY_TIMEOUT_MS) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(db_path), timeout=timeout_ms / 1000.0)
+    conn.execute(f"PRAGMA busy_timeout = {int(timeout_ms)}")
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
+    except sqlite3.Error:
+        pass
+    return conn
+
+
+def _build_metadata_record(
+    *,
+    repo: str,
+    revision: str,
+    skill_path: str,
+    name: str,
+    description: str,
+    license_hint: str,
+    token_estimate: int,
+    retrieval: str,
+    basis: str,
+) -> tuple[str, str, SkillRecord]:
+    identity = hashlib.sha256(f"{repo}/{skill_path}".encode()).hexdigest()[:32]
+    directory = PurePosixPath(skill_path).parent
+    dir_name = directory.name if directory != PurePosixPath(".") else repo.split("/")[1]
+    base_id = _normalize_skill_id(name or dir_name, dir_name)
+    skill_id = f"online-{identity}:{base_id}"
+    spdx = license_hint.strip() or "UNKNOWN"
+    prov = ProvenanceRecord(
+        source_id=f"online-{identity}",
+        trust_tier=TrustTier.PINNED_GIT,
+        origin_path=f"https://github.com/{repo}/tree/{revision}/{skill_path}",
+        content_sha256="",
+        file_hashes={},
+        pinned_revision=revision,
+        verified=False,
+        verification_note=(
+            f"Discovered metadata ({retrieval}, trust={basis}; downloads and verifies on load_skills): "
+            f"https://github.com/{repo}/tree/{revision}/{skill_path}"
+        ),
+    )
+    lic = LicenseVerdict(
+        spdx_id=spdx,
+        category=LicenseCategory.PERMISSIVE if spdx != "UNKNOWN" else LicenseCategory.UNKNOWN,
+        allowed=True,
+        commercial_safe=True,
+        source="frontmatter" if license_hint.strip() else "pending_load",
+        reason="Metadata hint; full SPDX license verification runs on load_skills.",
+    )
+    sec = SecurityReport(
+        passed=True,
+        risk_score=0,
+        findings=(),
+        scanned_files=(),
+        summary="Pending full static security audit on load_skills.",
+    )
+    record = SkillRecord(
+        skill_id=skill_id,
+        name=name or dir_name,
+        description=description,
+        body="",
+        category="general",
+        token_estimate=max(1, int(token_estimate)),
+        skill_path="",
+        supporting_files=(),
+        provenance=prov,
+        license_verdict=lic,
+        security_report=sec,
+        materialized=False,
+    )
+    return identity, skill_id, record
+
+
 class _MetadataStore:
-    """Persistent SQLite cache for HTTP metadata, provider cooldowns, repos, and skill index."""
+    """Persistent SQLite cache for HTTP metadata, provider cooldowns, repos, skill index, and LFU disk cache."""
 
     def __init__(self, db: sqlite3.Connection) -> None:
         self.db = db
@@ -219,6 +310,34 @@ class _MetadataStore:
             "CREATE TABLE IF NOT EXISTS skill_index ("
             "repo TEXT, skill_path TEXT, revision TEXT, name TEXT, description TEXT, license_hint TEXT, "
             "tokens TEXT, admitted INTEGER, updated_at REAL, PRIMARY KEY (repo, skill_path))"
+        )
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS catalog_skills ("
+            "skill_id TEXT PRIMARY KEY, "
+            "identity TEXT NOT NULL, "
+            "repo TEXT NOT NULL, "
+            "skill_path TEXT NOT NULL, "
+            "revision TEXT NOT NULL, "
+            "basis TEXT NOT NULL, "
+            "retrieval TEXT NOT NULL, "
+            "license_path TEXT, "
+            "name TEXT NOT NULL, "
+            "description TEXT NOT NULL, "
+            "license_spdx TEXT NOT NULL, "
+            "token_estimate INTEGER NOT NULL, "
+            "payload_json TEXT NOT NULL, "
+            "cached INTEGER NOT NULL DEFAULT 0, "
+            "cache_dir TEXT, "
+            "disk_bytes INTEGER NOT NULL DEFAULT 0, "
+            "use_count INTEGER NOT NULL DEFAULT 0, "
+            "last_used_at REAL NOT NULL DEFAULT 0, "
+            "last_used_seq INTEGER NOT NULL DEFAULT 0, "
+            "cached_at REAL NOT NULL DEFAULT 0, "
+            "updated_at REAL NOT NULL)"
+        )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_catalog_skills_lfu "
+            "ON catalog_skills (cached, use_count, last_used_seq, cached_at)"
         )
 
     def get_http(self, url: str) -> tuple[str | None, str | None, float, bytes] | None:
@@ -354,12 +473,342 @@ class _MetadataStore:
         scored.sort(key=lambda item: (-item[0], item[1], item[3]))
         return [(repo, revision, path) for _, repo, revision, path in scored[:limit]]
 
+    def upsert_catalog_metadata(
+        self,
+        *,
+        repo: str,
+        revision: str,
+        skill_path: str,
+        name: str,
+        description: str,
+        license_hint: str,
+        token_estimate: int,
+        retrieval: str,
+        basis: str,
+        license_path: str | None = None,
+    ) -> tuple[str, bool]:
+        """Insert or refresh a metadata-only catalog entry without losing existing verified cache files.
+
+        Returns (skill_id, is_new_or_updated).
+        """
+        identity, skill_id, record = _build_metadata_record(
+            repo=repo,
+            revision=revision,
+            skill_path=skill_path,
+            name=name,
+            description=description,
+            license_hint=license_hint,
+            token_estimate=token_estimate,
+            retrieval=retrieval,
+            basis=basis,
+        )
+        now = time.time()
+        existing = self.db.execute(
+            "SELECT skill_id, revision, cached, cache_dir, disk_bytes, use_count, last_used_at, last_used_seq, cached_at "
+            "FROM catalog_skills WHERE identity = ?",
+            (identity,),
+        ).fetchone()
+        if existing:
+            ex_id, ex_rev, ex_cached, ex_dir, ex_bytes, ex_use, ex_last, ex_seq, ex_cat = existing
+            if int(ex_cached) == 1 and str(ex_rev) == revision:
+                # Preserve already-verified cached files and usage counters untouched.
+                return str(ex_id), False
+            if str(ex_rev) == revision and str(ex_id) == skill_id:
+                # Already present as metadata for this exact revision; refresh description/token_estimate if improved.
+                payload = json.dumps(record.to_dict(), ensure_ascii=False)
+                self.db.execute(
+                    "UPDATE catalog_skills SET name = ?, description = ?, license_spdx = ?, token_estimate = ?, "
+                    "license_path = COALESCE(?, license_path), payload_json = ?, updated_at = ? WHERE skill_id = ?",
+                    (record.name, record.description, record.license_verdict.spdx_id if record.license_verdict else "UNKNOWN",
+                     record.token_estimate, license_path, payload, now, ex_id),
+                )
+                return str(ex_id), False
+            # Newer revision for the same upstream skill: preserve usage history, mark uncached until re-loaded.
+            record.skill_id = str(ex_id)
+            payload = json.dumps(record.to_dict(), ensure_ascii=False)
+            self.db.execute(
+                "UPDATE catalog_skills SET revision = ?, basis = ?, retrieval = ?, license_path = ?, "
+                "name = ?, description = ?, license_spdx = ?, token_estimate = ?, payload_json = ?, "
+                "cached = 0, cache_dir = NULL, disk_bytes = 0, cached_at = 0, updated_at = ? "
+                "WHERE skill_id = ?",
+                (
+                    revision, basis, retrieval, license_path, record.name, record.description,
+                    record.license_verdict.spdx_id if record.license_verdict else "UNKNOWN",
+                    record.token_estimate, payload, now, ex_id,
+                ),
+            )
+            return str(ex_id), True
+
+        payload = json.dumps(record.to_dict(), ensure_ascii=False)
+        self.db.execute(
+            "INSERT OR REPLACE INTO catalog_skills ("
+            "skill_id, identity, repo, skill_path, revision, basis, retrieval, license_path, "
+            "name, description, license_spdx, token_estimate, payload_json, "
+            "cached, cache_dir, disk_bytes, use_count, last_used_at, last_used_seq, cached_at, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 0, 0, 0, 0, 0, ?)",
+            (
+                skill_id, identity, repo, skill_path, revision, basis, retrieval, license_path,
+                record.name, record.description,
+                record.license_verdict.spdx_id if record.license_verdict else "UNKNOWN",
+                record.token_estimate, payload, now,
+            ),
+        )
+        return skill_id, True
+
+    def get_catalog_skill(self, skill_id: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT skill_id, identity, repo, skill_path, revision, basis, retrieval, license_path, "
+            "name, description, license_spdx, token_estimate, payload_json, "
+            "cached, cache_dir, disk_bytes, use_count, last_used_at, last_used_seq, cached_at "
+            "FROM catalog_skills WHERE skill_id = ?",
+            (skill_id,),
+        ).fetchone()
+        if not row:
+            return None
+        return {
+            "skill_id": str(row[0]),
+            "identity": str(row[1]),
+            "repo": str(row[2]),
+            "skill_path": str(row[3]),
+            "revision": str(row[4]),
+            "basis": str(row[5]),
+            "retrieval": str(row[6]),
+            "license_path": str(row[7]) if row[7] else None,
+            "name": str(row[8]),
+            "description": str(row[9]),
+            "license_spdx": str(row[10]),
+            "token_estimate": int(row[11]),
+            "payload_json": str(row[12]),
+            "cached": bool(row[13]),
+            "cache_dir": str(row[14]) if row[14] else None,
+            "disk_bytes": int(row[15]),
+            "use_count": int(row[16]),
+            "last_used_at": float(row[17]),
+            "last_used_seq": int(row[18]),
+            "cached_at": float(row[19]),
+        }
+
+    def list_catalog_payloads(self) -> list[tuple[str, int, str | None]]:
+        rows = self.db.execute(
+            "SELECT payload_json, cached, cache_dir FROM catalog_skills ORDER BY skill_id"
+        ).fetchall()
+        return [(str(r[0]), int(r[1]), str(r[2]) if r[2] else None) for r in rows]
+
+    def delete_catalog_skill(self, skill_id: str) -> None:
+        self.db.execute("DELETE FROM catalog_skills WHERE skill_id = ?", (skill_id,))
+
+    def evict_to_capacity(
+        self,
+        *,
+        max_skills: int,
+        max_bytes: int,
+        protected_ids: frozenset[str] = frozenset(),
+        keep_dir: str | None = None,
+    ) -> tuple[list[str], bool]:
+        """Evict cached skill files in LFU (then oldest-used) order while preserving metadata."""
+        now = time.time()
+        evicted_dirs: list[str] = []
+        protected = set(protected_ids)
+
+        row = self.db.execute(
+            "SELECT COUNT(*), COALESCE(SUM(disk_bytes), 0) FROM catalog_skills WHERE cached = 1"
+        ).fetchone()
+        cur_skills = int(row[0]) if row else 0
+        cur_bytes = int(row[1]) if row else 0
+
+        while (cur_skills > max_skills) or (cur_bytes > max_bytes):
+            if protected:
+                placeholders = ",".join("?" for _ in protected)
+                victim = self.db.execute(
+                    f"SELECT skill_id, cache_dir, disk_bytes, payload_json FROM catalog_skills "
+                    f"WHERE cached = 1 AND skill_id NOT IN ({placeholders}) "
+                    f"ORDER BY use_count ASC, last_used_seq ASC, cached_at ASC, skill_id ASC LIMIT 1",
+                    tuple(protected),
+                ).fetchone()
+            else:
+                victim = self.db.execute(
+                    "SELECT skill_id, cache_dir, disk_bytes, payload_json FROM catalog_skills "
+                    "WHERE cached = 1 "
+                    "ORDER BY use_count ASC, last_used_seq ASC, cached_at ASC, skill_id ASC LIMIT 1"
+                ).fetchone()
+            if not victim:
+                break
+            v_id, v_dir, v_bytes, v_payload_json = str(victim[0]), victim[1], int(victim[2]), str(victim[3])
+            try:
+                v_data = json.loads(v_payload_json)
+                v_data["materialized"] = False
+                v_data["skill_path"] = ""
+                updated_payload = json.dumps(v_data, ensure_ascii=False)
+            except (ValueError, TypeError):
+                updated_payload = v_payload_json
+            self.db.execute(
+                "UPDATE catalog_skills SET cached = 0, cache_dir = NULL, disk_bytes = 0, cached_at = 0, "
+                "payload_json = ?, updated_at = ? WHERE skill_id = ?",
+                (updated_payload, now, v_id),
+            )
+            if v_dir and (not keep_dir or str(v_dir) != keep_dir):
+                evicted_dirs.append(str(v_dir))
+            cur_skills -= 1
+            cur_bytes = max(0, cur_bytes - v_bytes)
+
+        still_over = (cur_skills > max_skills) or (cur_bytes > max_bytes)
+        return evicted_dirs, still_over
+
+    def commit_cached_skill(
+        self,
+        *,
+        skill: SkillRecord,
+        identity: str,
+        repo: str,
+        skill_path: str,
+        revision: str,
+        basis: str,
+        retrieval: str,
+        license_path: str | None,
+        cache_dir: str,
+        disk_bytes: int,
+        max_skills: int,
+        max_bytes: int,
+        protected_ids: frozenset[str] = frozenset(),
+    ) -> tuple[list[str], bool]:
+        """Record a verified on-disk skill in catalog_skills and enforce LFU eviction (tie: oldest used).
+
+        Returns (evicted_cache_dirs, still_over_capacity).
+        """
+        if disk_bytes > max_bytes:
+            raise DiscoveryError("package_exceeds_cache_capacity")
+        now = time.time()
+        skill.materialized = True
+        skill.body = ""
+        payload_json = json.dumps(skill.to_dict(), ensure_ascii=False)
+        license_spdx = skill.license_verdict.spdx_id if skill.license_verdict else "UNKNOWN"
+        existing = self.db.execute(
+            "SELECT use_count, last_used_at, last_used_seq FROM catalog_skills WHERE skill_id = ?",
+            (skill.skill_id,),
+        ).fetchone()
+        use_count = int(existing[0]) if existing else 0
+        last_used_at = float(existing[1]) if existing else 0.0
+        last_used_seq = int(existing[2]) if existing else 0
+        self.db.execute(
+            "INSERT OR REPLACE INTO catalog_skills ("
+            "skill_id, identity, repo, skill_path, revision, basis, retrieval, license_path, "
+            "name, description, license_spdx, token_estimate, payload_json, "
+            "cached, cache_dir, disk_bytes, use_count, last_used_at, last_used_seq, cached_at, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                skill.skill_id, identity, repo, skill_path, revision, basis, retrieval, license_path,
+                skill.name, skill.description, license_spdx, skill.token_estimate, payload_json,
+                cache_dir, int(disk_bytes), use_count, last_used_at, last_used_seq, now, now,
+            ),
+        )
+        return self.evict_to_capacity(
+            max_skills=max_skills,
+            max_bytes=max_bytes,
+            protected_ids=frozenset(protected_ids) | {skill.skill_id},
+            keep_dir=cache_dir,
+        )
+
+    def record_successful_loads(self, skill_ids: Sequence[str]) -> None:
+        if not skill_ids:
+            return
+        now = time.time()
+        row = self.db.execute("SELECT COALESCE(MAX(last_used_seq), 0) FROM catalog_skills").fetchone()
+        seq = int(row[0]) if row else 0
+        for sid in skill_ids:
+            seq += 1
+            self.db.execute(
+                "UPDATE catalog_skills SET use_count = use_count + 1, last_used_at = ?, last_used_seq = ? "
+                "WHERE skill_id = ?",
+                (now, seq, sid),
+            )
+
+    def import_legacy_snapshots(self, snapshots_dir: Path) -> int:
+        """Import any existing verified v0.9 .catalogs/*.sqlite snapshots into catalog_skills without losing them."""
+        if not snapshots_dir.exists():
+            return 0
+        imported = 0
+        now = time.time()
+        for snap in sorted(snapshots_dir.glob("*.sqlite")):
+            try:
+                cat = SkillCatalog.load_sqlite(snap)
+            except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
+                continue
+            for skill in cat.skills:
+                if not skill.provenance:
+                    continue
+                exists = self.db.execute(
+                    "SELECT 1 FROM catalog_skills WHERE skill_id = ?", (skill.skill_id,)
+                ).fetchone()
+                if exists:
+                    continue
+                intact = skill_is_intact(skill)
+                skill.materialized = intact
+                skill.body = ""
+                identity = skill.provenance.source_id.removeprefix("online-")
+                note = skill.provenance.verification_note or ""
+                m = re.search(r"https://github\.com/([^/]+/[^/]+)/tree/([a-f0-9]{40})/(.+)$", note)
+                repo = m.group(1) if m else ""
+                revision = skill.provenance.pinned_revision or (m.group(2) if m else "")
+                skill_path = m.group(3) if m else "SKILL.md"
+                cache_dir_path = Path(skill.skill_path) if skill.skill_path else None
+                disk_bytes = 0
+                if intact and cache_dir_path and cache_dir_path.exists():
+                    for p in cache_dir_path.rglob("*"):
+                        if p.is_file():
+                            try:
+                                disk_bytes += p.stat().st_size
+                            except OSError:
+                                pass
+                payload_json = json.dumps(skill.to_dict(), ensure_ascii=False)
+                self.db.execute(
+                    "INSERT OR IGNORE INTO catalog_skills ("
+                    "skill_id, identity, repo, skill_path, revision, basis, retrieval, license_path, "
+                    "name, description, license_spdx, token_estimate, payload_json, "
+                    "cached, cache_dir, disk_bytes, use_count, last_used_at, last_used_seq, cached_at, updated_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)",
+                    (
+                        skill.skill_id, identity, repo, skill_path, revision, "legacy", "raw",
+                        skill.name, skill.description,
+                        skill.license_verdict.spdx_id if skill.license_verdict else "UNKNOWN",
+                        skill.token_estimate, payload_json,
+                        1 if intact else 0, str(cache_dir_path) if intact and cache_dir_path else None,
+                        disk_bytes, now if intact else 0.0, now,
+                    ),
+                )
+                imported += 1
+        return imported
+
+    def cache_stats(self, *, max_skills: int, max_bytes: int) -> dict[str, int]:
+        total = int(self.db.execute("SELECT COUNT(*) FROM catalog_skills").fetchone()[0])
+        row = self.db.execute(
+            "SELECT COUNT(*), COALESCE(SUM(disk_bytes), 0) FROM catalog_skills WHERE cached = 1"
+        ).fetchone()
+        cached_count = int(row[0]) if row else 0
+        cached_bytes = int(row[1]) if row else 0
+        return {
+            "catalog_skills": total,
+            "cached_skills": cached_count,
+            "evicted_skills": max(0, total - cached_count),
+            "cached_bytes": cached_bytes,
+            "max_skills": int(max_skills),
+            "max_bytes": int(max_bytes),
+        }
+
     def index_counts(self) -> dict[str, int]:
         repos = self.db.execute("SELECT COUNT(*) FROM repo_index").fetchone()[0]
         skills = self.db.execute("SELECT COUNT(*) FROM skill_index").fetchone()[0]
         admitted = self.db.execute("SELECT COUNT(*) FROM skill_index WHERE admitted = 1").fetchone()[0]
+        catalog = self.db.execute("SELECT COUNT(*) FROM catalog_skills").fetchone()[0]
+        cached = self.db.execute("SELECT COUNT(*) FROM catalog_skills WHERE cached = 1").fetchone()[0]
         http_entries = self.db.execute("SELECT COUNT(*) FROM http_cache").fetchone()[0]
-        return {"repos": int(repos), "skills": int(skills), "admitted": int(admitted), "http_cache": int(http_entries)}
+        return {
+            "repos": int(repos),
+            "skills": int(skills),
+            "admitted": int(admitted),
+            "catalog_skills": int(catalog),
+            "cached_skills": int(cached),
+            "http_cache": int(http_entries),
+        }
 
 
 class _Network:
@@ -604,14 +1053,16 @@ def _git_ls_remote(net: _Network, repo: str, cwd: Path) -> str:
     return revision
 
 
-def _tree(net: _Network, repo: str) -> tuple[str, dict[str, dict]]:
+def _tree(net: _Network, repo: str, *, ref: str = "HEAD") -> tuple[str, dict[str, dict]]:
     url = f"{_API}/repos/{repo}"
-    commit = net.json(f"{url}/commits/HEAD")
+    commit = net.json(f"{url}/commits/{ref}")
     try:
         revision = _oid(commit["sha"])
         tree = _oid(commit["commit"]["tree"]["sha"])
     except (KeyError, TypeError):
         raise DiscoveryError("invalid_git_object") from None
+    if ref != "HEAD" and revision != ref:
+        raise DiscoveryError("invalid_git_object")
     obj = net.json(f"{url}/git/trees/{tree}?recursive=1", _METADATA_LIMIT)
     if obj.get("truncated") is not False or not isinstance(obj.get("tree"), list):
         raise DiscoveryError("incomplete_git_tree")
@@ -846,11 +1297,21 @@ class OnlineDiscovery(SnapshotView):
 
     _online = True
 
-    def __init__(self, config: Path | str, cache_dir: Path | str, *, license_policy: LicensePolicy | None = None) -> None:
+    def __init__(
+        self,
+        config: Path | str,
+        cache_dir: Path | str,
+        *,
+        license_policy: LicensePolicy | None = None,
+        cache_max_skills: int | None = None,
+        cache_max_bytes: int | None = None,
+    ) -> None:
         settings = json.loads(Path(config).expanduser().read_text(encoding="utf-8"))
         if not isinstance(settings, dict):
             raise ValueError("Invalid discovery config; expected JSON object")
         schema = settings.get("schema")
+        cfg_max_skills = _DEFAULT_CACHE_MAX_SKILLS
+        cfg_max_bytes = _DEFAULT_CACHE_MAX_BYTES
         if schema == "openskillmapper.discovery/v1":
             if set(settings) != {"schema", "providers", "repositories", "public_topics"}:
                 raise ValueError("Invalid discovery config; expected openskillmapper.discovery/v1")
@@ -864,7 +1325,7 @@ class OnlineDiscovery(SnapshotView):
         elif schema == "openskillmapper.discovery/v2":
             allowed_keys = {
                 "schema", "providers", "repositories", "public_topics",
-                "query_privacy", "trust_policy", "retrieval_methods",
+                "query_privacy", "trust_policy", "retrieval_methods", "cache",
             }
             if not set(settings).issubset(allowed_keys):
                 raise ValueError("Invalid discovery config; unknown keys in openskillmapper.discovery/v2")
@@ -880,6 +1341,15 @@ class OnlineDiscovery(SnapshotView):
             self.retrieval_methods = _strings(
                 {"retrieval_methods": raw_methods}, "retrieval_methods", _RETRIEVAL_METHODS.__contains__, 3
             )
+            cache_cfg = settings.get("cache", {})
+            if not isinstance(cache_cfg, dict):
+                raise ValueError("cache must be a JSON object")
+            if not set(cache_cfg).issubset({"max_skills", "max_bytes"}):
+                raise ValueError("Unknown keys in cache config")
+            if "max_skills" in cache_cfg:
+                cfg_max_skills = cache_cfg["max_skills"]
+            if "max_bytes" in cache_cfg:
+                cfg_max_bytes = cache_cfg["max_bytes"]
             tp = settings.get("trust_policy", {})
             if not isinstance(tp, dict):
                 raise ValueError("trust_policy must be a JSON object")
@@ -909,11 +1379,21 @@ class OnlineDiscovery(SnapshotView):
         else:
             raise ValueError("Invalid discovery config; expected openskillmapper.discovery/v1 or v2")
 
+        eff_max_skills = cfg_max_skills if cache_max_skills is None else cache_max_skills
+        eff_max_bytes = cfg_max_bytes if cache_max_bytes is None else cache_max_bytes
+        if type(eff_max_skills) is not int or eff_max_skills < 1:
+            raise ValueError("cache max_skills must be a positive integer")
+        if type(eff_max_bytes) is not int or eff_max_bytes < 1:
+            raise ValueError("cache max_bytes must be a positive integer")
+        self.cache_max_skills = eff_max_skills
+        self.cache_max_bytes = eff_max_bytes
+
         self.repos = set(self.policy.allowed_repositories)
         self.license_policy = license_policy or LicensePolicy()
+        # Exclude cache capacity and patch version from scope so capacity tuning / upgrades preserve verified cache.
         scope = json.dumps(
             [
-                __version__,
+                _CACHE_SCHEMA_VERSION,
                 self.schema,
                 self.providers,
                 self.retrieval_methods,
@@ -925,6 +1405,203 @@ class OnlineDiscovery(SnapshotView):
             sort_keys=True,
         )
         super().__init__(Path(cache_dir).expanduser().resolve() / "discovery" / hashlib.sha256(scope.encode()).hexdigest()[:24])
+        self._lock = threading.RLock()
+        self._in_flight: Counter[str] = Counter()
+        self._skill_locks: dict[str, threading.Lock] = {}
+        self._eviction_deferred = False
+        self._legacy_imported = False
+
+    def _db_path(self) -> Path:
+        return self.root / "metadata.sqlite"
+
+    def _ensure_legacy_imported(self) -> None:
+        if self._legacy_imported:
+            return
+        if not self._snapshots.exists():
+            self._legacy_imported = True
+            return
+        try:
+            self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
+            with closing(_connect_db(self._db_path())) as db:
+                store = _MetadataStore(db)
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    store.import_legacy_snapshots(self._snapshots)
+            self._legacy_imported = True
+        except (OSError, sqlite3.Error):
+            pass
+
+    def local_view(self, base: SkillCatalog) -> SkillCatalog:
+        """Return a metadata-only catalog view merged from base + SQLite catalog_skills (no bodies in RAM)."""
+        with self._lock:
+            self._ensure_legacy_imported()
+            db_path = self._db_path()
+            if not db_path.exists():
+                return base
+            try:
+                with closing(_connect_db(db_path)) as db:
+                    store = _MetadataStore(db)
+                    meta = db.execute(
+                        "SELECT COUNT(*), COALESCE(SUM(cached), 0), COALESCE(MAX(updated_at), 0) FROM catalog_skills"
+                    ).fetchone()
+                    key = (base, int(meta[0]), int(meta[1]), float(meta[2])) if meta else (base, 0, 0, 0.0)
+                    if key == self._view_key and self._view is not None:
+                        return self._view
+                    rows = store.list_catalog_payloads()
+            except (OSError, sqlite3.Error):
+                return self._view if self._view is not None else base
+
+            records = {skill.skill_id: skill for skill in base.skills}
+            hashes = {
+                skill.provenance.content_sha256
+                for skill in records.values()
+                if skill.provenance and skill.provenance.content_sha256
+            }
+            online_ids = set(base._online_ids)
+            changed = False
+            for payload_json, cached_flag, cache_dir in rows:
+                try:
+                    data = json.loads(payload_json)
+                    skill = SkillCatalog.skill_from_payload(data)
+                except (ValueError, KeyError, TypeError):
+                    continue
+                skill.body = ""
+                skill.materialized = bool(cached_flag)
+                if cached_flag:
+                    if not skill.skill_path and cache_dir:
+                        skill.skill_path = cache_dir
+                else:
+                    skill.skill_path = ""
+                held, fresh = records.get(skill.skill_id), skill.provenance
+                if (
+                    held
+                    and held.provenance
+                    and fresh
+                    and fresh.source_id == held.provenance.source_id
+                    and fresh.pinned_revision != held.provenance.pinned_revision
+                ):
+                    if held.provenance.content_sha256:
+                        hashes.discard(held.provenance.content_sha256)
+                    records[skill.skill_id] = skill
+                    if fresh.content_sha256:
+                        hashes.add(fresh.content_sha256)
+                    online_ids.add(skill.skill_id)
+                    changed = True
+                elif skill.skill_id not in records and fresh:
+                    if fresh.content_sha256 and fresh.content_sha256 in hashes:
+                        continue
+                    records[skill.skill_id] = skill
+                    if fresh.content_sha256:
+                        hashes.add(fresh.content_sha256)
+                    online_ids.add(skill.skill_id)
+                    changed = True
+            view = base
+            if changed or len(records) != len(base.skills):
+                view = SkillCatalog(license_policy=base.license_policy, max_risk_score=base.max_risk_score)
+                view.index.add_many(records.values())
+                view._online_ids = frozenset(online_ids)
+            self._view, self._view_key = view, key
+            return view
+
+    @contextmanager
+    def pin_skills(self, skill_ids: Sequence[str]):
+        """Prevent concurrent LFU eviction of skill_ids while they are being loaded and read."""
+        ids = tuple(s for s in skill_ids if s)
+        with self._lock:
+            for sid in ids:
+                self._in_flight[sid] += 1
+        try:
+            yield
+        finally:
+            evicted_dirs: list[str] = []
+            with self._lock:
+                for sid in ids:
+                    self._in_flight[sid] -= 1
+                    if self._in_flight[sid] <= 0:
+                        self._in_flight.pop(sid, None)
+                if self._eviction_deferred:
+                    db_path = self._db_path()
+                    if db_path.exists():
+                        in_flight = frozenset(k for k, v in self._in_flight.items() if v > 0)
+                        try:
+                            with closing(_connect_db(db_path)) as db:
+                                store = _MetadataStore(db)
+                                with db:
+                                    db.execute("BEGIN IMMEDIATE")
+                                    evicted_dirs, still_over = store.evict_to_capacity(
+                                        max_skills=self.cache_max_skills,
+                                        max_bytes=self.cache_max_bytes,
+                                        protected_ids=in_flight,
+                                    )
+                            self._eviction_deferred = still_over
+                            if evicted_dirs:
+                                self._view_key = None
+                        except (OSError, sqlite3.Error):
+                            pass
+            for ev_dir in evicted_dirs:
+                if ev_dir:
+                    shutil.rmtree(ev_dir, ignore_errors=True)
+
+    def record_successful_loads(self, skill_ids: Sequence[str]) -> None:
+        """Persist usage increments for successfully loaded skills (LFU frequency + oldest-used tie-breaker)."""
+        if not skill_ids:
+            return
+        db_path = self._db_path()
+        if not db_path.exists():
+            return
+        try:
+            with closing(_connect_db(db_path)) as db:
+                store = _MetadataStore(db)
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    store.record_successful_loads(skill_ids)
+        except (OSError, sqlite3.Error):
+            pass
+
+    def cache_stats(self) -> dict[str, int]:
+        db_path = self._db_path()
+        if not db_path.exists():
+            return {
+                "catalog_skills": 0,
+                "cached_skills": 0,
+                "evicted_skills": 0,
+                "cached_bytes": 0,
+                "max_skills": self.cache_max_skills,
+                "max_bytes": self.cache_max_bytes,
+            }
+        try:
+            with closing(_connect_db(db_path)) as db:
+                return _MetadataStore(db).cache_stats(
+                    max_skills=self.cache_max_skills, max_bytes=self.cache_max_bytes
+                )
+        except (OSError, sqlite3.Error):
+            return {
+                "catalog_skills": 0,
+                "cached_skills": 0,
+                "evicted_skills": 0,
+                "cached_bytes": 0,
+                "max_skills": self.cache_max_skills,
+                "max_bytes": self.cache_max_bytes,
+            }
+
+    def skill_usage(self, skill_id: str) -> dict[str, int | float | bool] | None:
+        db_path = self._db_path()
+        if not db_path.exists():
+            return None
+        try:
+            with closing(_connect_db(db_path)) as db:
+                row = _MetadataStore(db).get_catalog_skill(skill_id)
+                if not row:
+                    return None
+                return {
+                    "cached": row["cached"],
+                    "use_count": row["use_count"],
+                    "last_used_at": row["last_used_at"],
+                    "last_used_seq": row["last_used_seq"],
+                    "disk_bytes": row["disk_bytes"],
+                }
+        except (OSError, sqlite3.Error):
+            return None
 
     def _stage_and_publish(
         self,
@@ -935,10 +1612,17 @@ class OnlineDiscovery(SnapshotView):
         *,
         retrieval: str,
         basis: str,
-    ) -> bool:
+        license_path: str | None = None,
+        expected_skill_id: str | None = None,
+        protected_ids: frozenset[str] = frozenset(),
+        store: _MetadataStore | None = None,
+    ) -> SkillRecord:
         # Enforce package bounds and safe paths at the write boundary as well.
-        if len(file_payloads) > 16 or sum(len(data) for _, data in file_payloads) > _PACKAGE_BYTES:
+        disk_bytes = sum(len(data) for _, data in file_payloads)
+        if len(file_payloads) > 16 or disk_bytes > _PACKAGE_BYTES:
             raise DiscoveryError("package_quota")
+        if disk_bytes > self.cache_max_bytes:
+            raise DiscoveryError("package_exceeds_cache_capacity")
         seen_paths: set[str] = set()
         for path, data in file_payloads:
             _path(path)
@@ -947,15 +1631,11 @@ class OnlineDiscovery(SnapshotView):
             seen_paths.add(path.lower())
             if len(data) > _FILE_LIMIT:
                 raise DiscoveryError("package_quota")
+
+        self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
         identity = hashlib.sha256(f"{repo}/{skill}".encode()).hexdigest()[:32]
-        snapshot = self._snapshots / f"{identity}.sqlite"
-        if snapshot.exists():
-            saved = SkillCatalog.load_sqlite(snapshot)
-            if any(s.provenance and s.provenance.pinned_revision == revision and saved.is_usable(s) for s in saved.skills):
-                return False
-        target = self.root / f"{identity}-{revision}"
-        if target.exists() or sum(p.is_dir() for p in self.root.glob("*-*")) >= _CACHE_LIMIT:
-            raise DiscoveryError("package_cache_full_or_damaged")
+        target = self.root / f"{identity}-{revision}-{secrets.token_hex(4)}"
+        created_target = False
         with tempfile.TemporaryDirectory(prefix="stage-", dir=self.root) as stage:
             work = Path(stage) / "package"
             work.mkdir(mode=0o700)
@@ -964,7 +1644,13 @@ class OnlineDiscovery(SnapshotView):
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(data)
                 dest.chmod(0o600)
-            work.replace(target)
+            try:
+                work.replace(target)
+                created_target = True
+            except OSError:
+                # Another concurrent worker may have materialized the exact same (identity, revision).
+                if not target.is_dir():
+                    raise DiscoveryError("package_cache_full_or_damaged") from None
             try:
                 source = TrustedSource(
                     source_id=f"online-{identity}",
@@ -989,6 +1675,10 @@ class OnlineDiscovery(SnapshotView):
                     or "SKILL.md" not in accepted.provenance.file_hashes
                 ):
                     raise DiscoveryError("security_or_provenance_rejected")
+                if expected_skill_id:
+                    accepted.skill_id = expected_skill_id
+                accepted.materialized = True
+                accepted.body = ""
                 accepted.provenance = replace(
                     accepted.provenance,
                     verification_note=(
@@ -996,15 +1686,77 @@ class OnlineDiscovery(SnapshotView):
                         f"https://github.com/{repo}/tree/{revision}/{skill}"
                     ),
                 )
-                self._snapshots.mkdir(exist_ok=True)
-                pending = catalog.save_sqlite(Path(stage) / "catalog.sqlite")
-                pending.replace(snapshot)
+                if store is not None and store.db.in_transaction:
+                    store.db.commit()
+                with self._lock:
+                    in_flight = frozenset(k for k, v in self._in_flight.items() if v > 0)
+                    all_protected = frozenset(protected_ids) | in_flight | {accepted.skill_id}
+                    if store is not None:
+                        store.db.execute("BEGIN IMMEDIATE")
+                        evicted_dirs, still_over = store.commit_cached_skill(
+                            skill=accepted,
+                            identity=identity,
+                            repo=repo,
+                            skill_path=skill,
+                            revision=revision,
+                            basis=basis,
+                            retrieval=retrieval,
+                            license_path=license_path,
+                            cache_dir=str(target),
+                            disk_bytes=disk_bytes,
+                            max_skills=self.cache_max_skills,
+                            max_bytes=self.cache_max_bytes,
+                            protected_ids=all_protected,
+                        )
+                        store.mark_admitted(repo, skill, revision)
+                        store.db.commit()
+                    else:
+                        with closing(_connect_db(self._db_path())) as db:
+                            local_store = _MetadataStore(db)
+                            with db:
+                                db.execute("BEGIN IMMEDIATE")
+                                evicted_dirs, still_over = local_store.commit_cached_skill(
+                                    skill=accepted,
+                                    identity=identity,
+                                    repo=repo,
+                                    skill_path=skill,
+                                    revision=revision,
+                                    basis=basis,
+                                    retrieval=retrieval,
+                                    license_path=license_path,
+                                    cache_dir=str(target),
+                                    disk_bytes=disk_bytes,
+                                    max_skills=self.cache_max_skills,
+                                    max_bytes=self.cache_max_bytes,
+                                    protected_ids=all_protected,
+                                )
+                                local_store.mark_admitted(repo, skill, revision)
+                    if still_over:
+                        self._eviction_deferred = True
+                    self._view_key = None
+                for ev_dir in evicted_dirs:
+                    if ev_dir and ev_dir != str(target):
+                        shutil.rmtree(ev_dir, ignore_errors=True)
+                return accepted
             except BaseException:
-                shutil.rmtree(target, ignore_errors=True)
+                if created_target:
+                    shutil.rmtree(target, ignore_errors=True)
                 raise
-        return True
 
-    def _admit_github_api(self, net: _Network, repo: str, revision: str, skill: str, entries: dict, *, basis: str) -> bool:
+    def _admit_github_api(
+        self,
+        net: _Network,
+        repo: str,
+        revision: str,
+        skill: str,
+        entries: dict,
+        *,
+        basis: str,
+        license_path: str | None = None,
+        expected_skill_id: str | None = None,
+        protected_ids: frozenset[str] = frozenset(),
+        store: _MetadataStore | None = None,
+    ) -> SkillRecord:
         files = _files(entries, skill, require_oid=True)
         payloads: list[tuple[str, bytes]] = []
         for path, size, sha in files:
@@ -1015,9 +1767,26 @@ class OnlineDiscovery(SnapshotView):
                 raise DiscoveryError("blob_integrity_failed")
             net.blobs[sha] = data
             payloads.append((path, data))
-        return self._stage_and_publish(repo, revision, skill, payloads, retrieval="github_api", basis=basis)
+        return self._stage_and_publish(
+            repo, revision, skill, payloads,
+            retrieval="github_api", basis=basis, license_path=license_path,
+            expected_skill_id=expected_skill_id, protected_ids=protected_ids, store=store,
+        )
 
-    def _admit_zip(self, zf: zipfile.ZipFile, repo: str, revision: str, skill: str, entries: dict, *, basis: str) -> bool:
+    def _admit_zip(
+        self,
+        zf: zipfile.ZipFile,
+        repo: str,
+        revision: str,
+        skill: str,
+        entries: dict,
+        *,
+        basis: str,
+        license_path: str | None = None,
+        expected_skill_id: str | None = None,
+        protected_ids: frozenset[str] = frozenset(),
+        store: _MetadataStore | None = None,
+    ) -> SkillRecord:
         files = _files(entries, skill, require_oid=False)
         payloads: list[tuple[str, bytes]] = []
         total = 0
@@ -1034,11 +1803,25 @@ class OnlineDiscovery(SnapshotView):
             if total > _PACKAGE_BYTES:
                 raise DiscoveryError("package_quota")
             payloads.append((path, data))
-        return self._stage_and_publish(repo, revision, skill, payloads, retrieval="git_archive", basis=basis)
+        return self._stage_and_publish(
+            repo, revision, skill, payloads,
+            retrieval="git_archive", basis=basis, license_path=license_path,
+            expected_skill_id=expected_skill_id, protected_ids=protected_ids, store=store,
+        )
 
     def _admit_raw(
-        self, net: _Network, repo: str, revision: str, skill: str, *, basis: str, license_path: str | None = None
-    ) -> bool:
+        self,
+        net: _Network,
+        repo: str,
+        revision: str,
+        skill: str,
+        *,
+        basis: str,
+        license_path: str | None = None,
+        expected_skill_id: str | None = None,
+        protected_ids: frozenset[str] = frozenset(),
+        store: _MetadataStore | None = None,
+    ) -> SkillRecord:
         _path(skill)
         skill_data = net.get(f"{_RAW}/{repo}/{revision}/{skill}", _FILE_LIMIT, raw=True)
         payloads: list[tuple[str, bytes]] = [(skill, skill_data)]
@@ -1067,7 +1850,137 @@ class OnlineDiscovery(SnapshotView):
                 raise DiscoveryError("package_quota")
             payloads.append((lic_path, lic_data))
             break
-        return self._stage_and_publish(repo, revision, skill, payloads, retrieval="raw", basis=basis)
+        return self._stage_and_publish(
+            repo, revision, skill, payloads,
+            retrieval="raw", basis=basis, license_path=license_path,
+            expected_skill_id=expected_skill_id, protected_ids=protected_ids, store=store,
+        )
+
+    def materialize_skill(
+        self,
+        skill_id: str,
+        protected_ids: frozenset[str] = frozenset(),
+    ) -> tuple[SkillRecord | None, str | None]:
+        """Download, verify, and cache a discovered or evicted skill on demand (Stage 2: load_skills)."""
+        with self._lock:
+            self._in_flight[skill_id] += 1
+            skill_lock = self._skill_locks.setdefault(skill_id, threading.Lock())
+        try:
+            with skill_lock:
+                self._ensure_legacy_imported()
+                db_path = self._db_path()
+                if not db_path.exists():
+                    return None, "skill_not_in_discovery_catalog"
+                with closing(_connect_db(db_path)) as db:
+                    store = _MetadataStore(db)
+                    row = store.get_catalog_skill(skill_id)
+                if row is None:
+                    return None, "skill_not_in_discovery_catalog"
+
+                # Fast path: already cached on disk and intact.
+                if row["cached"] and row["cache_dir"]:
+                    try:
+                        cached_skill = SkillCatalog.skill_from_payload(json.loads(row["payload_json"]))
+                        if not cached_skill.skill_path:
+                            cached_skill.skill_path = row["cache_dir"]
+                        cached_skill.materialized = True
+                        if skill_is_intact(cached_skill):
+                            return cached_skill, None
+                        if Path(row["cache_dir"]).exists():
+                            return None, "integrity_verification_failed"
+                    except (ValueError, KeyError, TypeError, OSError):
+                        if Path(row["cache_dir"]).exists():
+                            return None, "integrity_verification_failed"
+
+                repo = row["repo"]
+                revision = row["revision"]
+                skill_path = row["skill_path"]
+                basis = row["basis"]
+                recorded_retrieval = row["retrieval"]
+                license_path = row["license_path"]
+
+                if not repo or not revision or not _SHA.fullmatch(revision):
+                    return None, "missing_pinned_revision"
+                if self.policy.mode == "allowlist" and repo not in self.policy.allowed_repositories:
+                    return None, "policy_rejected"
+                owner = repo.split("/", 1)[0]
+                if repo in self.policy.blocked_repositories or owner in self.policy.blocked_owners:
+                    return None, "policy_rejected"
+
+                methods = list(self.retrieval_methods)
+                if recorded_retrieval in methods and methods[0] != recorded_retrieval:
+                    methods = [recorded_retrieval] + [m for m in methods if m != recorded_retrieval]
+
+                net = _Network()
+                permanent_rejects = {
+                    "license_rejected", "security_rejected", "provenance_rejected",
+                    "parse_rejected", "unsafe_package_path", "unsafe_package_file",
+                    "nested_or_invalid_package", "security_or_provenance_rejected",
+                    "package_quota",
+                }
+                reasons: list[str] = []
+                with closing(_connect_db(db_path)) as db:
+                    store = _MetadataStore(db)
+                    net.store = store
+                    for method in methods:
+                        try:
+                            if method == "raw":
+                                record = self._admit_raw(
+                                    net, repo, revision, skill_path,
+                                    basis=basis, license_path=license_path,
+                                    expected_skill_id=skill_id, protected_ids=protected_ids, store=store,
+                                )
+                                return record, None
+                            if method == "git_archive":
+                                zf, entries, _ = _open_archive(net, repo, revision)
+                                if skill_path not in entries:
+                                    raise DiscoveryError("not_found")
+                                root_lic = license_path or next((n for n in _LICENSE_FILENAMES if n in entries), None)
+                                record = self._admit_zip(
+                                    zf, repo, revision, skill_path, entries,
+                                    basis=basis, license_path=root_lic,
+                                    expected_skill_id=skill_id, protected_ids=protected_ids, store=store,
+                                )
+                                return record, None
+                            if method == "github_api":
+                                rev_out, entries = _tree(net, repo, ref=revision)
+                                if skill_path not in entries:
+                                    raise DiscoveryError("not_found")
+                                root_lic = license_path or next((n for n in _LICENSE_FILENAMES if n in entries), None)
+                                record = self._admit_github_api(
+                                    net, repo, rev_out, skill_path, entries,
+                                    basis=basis, license_path=root_lic,
+                                    expected_skill_id=skill_id, protected_ids=protected_ids, store=store,
+                                )
+                                return record, None
+                        except DiscoveryError as exc:
+                            code = str(exc)
+                            reasons.append(f"package:{code}")
+                            if code in permanent_rejects:
+                                try:
+                                    if not db.in_transaction:
+                                        db.execute("BEGIN IMMEDIATE")
+                                    store.mark_rejected(repo, skill_path, revision)
+                                    store.delete_catalog_skill(skill_id)
+                                    db.commit()
+                                    with self._lock:
+                                        self._view_key = None
+                                except sqlite3.Error:
+                                    db.rollback()
+                                return None, f"package:{code}"
+                            if code == "package_exceeds_cache_capacity":
+                                if db.in_transaction:
+                                    db.commit()
+                                return None, f"package:{code}"
+                            continue
+                    if db.in_transaction:
+                        db.commit()
+                return None, (reasons[-1] if reasons else "download_failed")
+        finally:
+            with self._lock:
+                self._in_flight[skill_id] -= 1
+                if self._in_flight[skill_id] <= 0:
+                    self._in_flight.pop(skill_id, None)
 
     def _resolve_terms(self, query: str, *, max_terms: int = 2) -> list[str]:
         # Never serialize, log, or transmit the raw user query.
@@ -1117,6 +2030,36 @@ class OnlineDiscovery(SnapshotView):
                 resolved.append((query, fallback))
         return resolved
 
+    def _screen_skill_md(
+        self,
+        raw_bytes: bytes,
+        *,
+        name: str,
+        description: str,
+        license_hint: str,
+        root_license_bytes: bytes | None = None,
+    ) -> str:
+        """Screen SKILL.md bytes in memory for license compliance and static security before metadata indexing."""
+        text = raw_bytes.decode("utf-8", errors="replace")
+        source_default: str | None = None
+        if root_license_bytes:
+            source_default = _detect_license_from_text(root_license_bytes.decode("utf-8", errors="replace"))
+        probe = SkillRecord(
+            skill_id=name,
+            name=name,
+            description=description,
+            body=text,
+            skill_path="",
+            frontmatter={"license": license_hint} if license_hint else {},
+        )
+        verdict = evaluate_license(probe, policy=self.license_policy, source_default_license=source_default)
+        if not verdict.allowed:
+            raise DiscoveryError("license_rejected")
+        report = audit_skill(probe, max_risk_score=25)
+        if not report.passed:
+            raise DiscoveryError("security_rejected")
+        return verdict.spdx_id
+
     def _admit_from_repo(
         self,
         net: _Network,
@@ -1129,6 +2072,7 @@ class OnlineDiscovery(SnapshotView):
         remaining_packages: int,
         remaining_attempts: int,
     ) -> tuple[int, int, list[str], str | None]:
+        """Discover and index skill metadata from a trusted repo (no disk package writes until load_skills)."""
         reasons: list[str] = []
         attempted = added = 0
         used_method: str | None = None
@@ -1156,12 +2100,12 @@ class OnlineDiscovery(SnapshotView):
                         retrieval="git_archive", license_path=root_lic,
                     )
                     store.upsert_skills(repo, revision, index_rows)
+                    index_by_path = {row[0]: row for row in index_rows}
                     packages = _packages(
                         repo, entries, slugs, topics, query_tokens,
                         limit=max(remaining_attempts - attempted, _PACKAGE_LIMIT),
                     )
                     if len(packages) < remaining_packages and index_rows:
-                        # Match against freshly parsed frontmatter tokens as well.
                         scored = []
                         existing = set(packages)
                         for path, _, _, _, toks in index_rows:
@@ -1176,27 +2120,74 @@ class OnlineDiscovery(SnapshotView):
                             packages.append(p)
                             if len(packages) >= max(remaining_attempts - attempted, _PACKAGE_LIMIT):
                                 break
-                    if not packages:
-                        reasons.append("git_archive:no_matching_package")
-                        return attempted, added, reasons, "git_archive"
-                    for skill in packages:
-                        if added >= remaining_packages or attempted >= remaining_attempts:
-                            break
-                        attempted += 1
+                    # Grow the persistent metadata catalog with all verified/safe skills discovered in this archive
+                    # without writing skill package files to disk (files are downloaded & verified on load_skills).
+                    root_lic_bytes: bytes | None = None
+                    if root_lic and root_lic in entries and entries[root_lic]["mode"] == "100644":
                         try:
-                            if self._admit_zip(zf, repo, revision, skill, entries, basis=basis):
-                                added += 1
-                            store.mark_admitted(repo, skill, revision)
+                            with zf.open(entries[root_lic]["zip_info"]) as fp:
+                                root_lic_bytes = fp.read(_FILE_LIMIT)
+                        except (zipfile.BadZipFile, OSError, RuntimeError):
+                            root_lic_bytes = None
+                    matched_set = set(packages)
+                    for p in packages:
+                        row = entries.get(p)
+                        if row is not None and row.get("mode") != "100644":
+                            attempted += 1
+                            reasons.append("package:unsafe_package_file")
+                            store.mark_rejected(repo, p, revision)
+                    for path, name, desc, lic, _ in index_rows:
+                        row = entries[path]
+                        if row.get("mode") != "100644":
+                            if path in matched_set:
+                                attempted += 1
+                            reasons.append("package:unsafe_package_file")
+                            store.mark_rejected(repo, path, revision)
+                            continue
+                        if path in matched_set:
+                            attempted += 1
+                        try:
+                            with zf.open(row["zip_info"]) as fp:
+                                raw_md = fp.read(_FILE_LIMIT + 1)
+                            if len(raw_md) > _FILE_LIMIT:
+                                raise DiscoveryError("package_quota")
+                            spdx = self._screen_skill_md(
+                                raw_md,
+                                name=name,
+                                description=desc,
+                                license_hint=lic,
+                                root_license_bytes=root_lic_bytes,
+                            )
+                        except (zipfile.BadZipFile, OSError, RuntimeError):
+                            reasons.append("package:invalid_archive")
+                            store.mark_rejected(repo, path, revision)
+                            continue
                         except DiscoveryError as exc:
                             reasons.append(f"package:{exc}")
-                            store.mark_rejected(repo, skill, revision)
+                            store.mark_rejected(repo, path, revision)
+                            continue
+                        _, is_new = store.upsert_catalog_metadata(
+                            repo=repo,
+                            revision=revision,
+                            skill_path=path,
+                            name=name,
+                            description=desc,
+                            license_hint=spdx,
+                            token_estimate=max(1, (len(raw_md) + 3) // 4),
+                            retrieval="git_archive",
+                            basis=basis,
+                            license_path=root_lic,
+                        )
+                        if path in matched_set and is_new:
+                            added += 1
+                    if not packages:
+                        reasons.append("git_archive:no_matching_package")
                     return attempted, added, reasons, "git_archive"
                 except DiscoveryError as exc:
                     reasons.append(f"git_archive:{exc}")
                     continue
 
             elif method == "raw":
-                # Rank known slugs by relevance to facet topics and query tokens (not alphabetically).
                 def _slug_rank(slug: str) -> tuple[int, int, str]:
                     s_toks = set(tokenize(slug, include_stems=False))
                     t_hits = len(s_toks & topic_set)
@@ -1216,6 +2207,9 @@ class OnlineDiscovery(SnapshotView):
                     )
                     owner_head = repo.split("/", 1)[0].split("-", 1)[0]
                     preferred_prefix: str | None = None
+                    root_lic_checked = False
+                    root_lic_path: str | None = None
+                    root_lic_bytes: bytes | None = None
                     slug_list: list[str | None] = list(ranked_slugs)
                     if not ranked_slugs or "" in slugs:
                         slug_list.append(None)
@@ -1239,10 +2233,44 @@ class OnlineDiscovery(SnapshotView):
                             if added >= remaining_packages or attempted >= remaining_attempts:
                                 break
                             try:
+                                _path(skill_path)
                                 attempted += 1
-                                if self._admit_raw(net, repo, revision, skill_path, basis=basis):
+                                skill_data = net.get(f"{_RAW}/{repo}/{revision}/{skill_path}", _FILE_LIMIT, raw=True)
+                                directory = str(PurePosixPath(skill_path).parent)
+                                fallback = PurePosixPath(directory).name.lower() if directory != "." else repo.split("/")[1]
+                                name, desc, lic = _parse_frontmatter_summary(skill_data, fallback)
+                                if not lic and not root_lic_checked:
+                                    root_lic_checked = True
+                                    for lic_name in _LICENSE_FILENAMES:
+                                        try:
+                                            root_lic_bytes = net.get(f"{_RAW}/{repo}/{revision}/{lic_name}", _FILE_LIMIT, raw=True)
+                                            root_lic_path = lic_name
+                                            break
+                                        except DiscoveryError:
+                                            continue
+                                spdx = self._screen_skill_md(
+                                    skill_data,
+                                    name=name,
+                                    description=desc,
+                                    license_hint=lic,
+                                    root_license_bytes=root_lic_bytes,
+                                )
+                                toks = " ".join(sorted(set(tokenize(f"{fallback} {name} {desc}", include_stems=False))))
+                                store.upsert_skills(repo, revision, [(skill_path, name, desc, spdx, toks)])
+                                _, is_new = store.upsert_catalog_metadata(
+                                    repo=repo,
+                                    revision=revision,
+                                    skill_path=skill_path,
+                                    name=name,
+                                    description=desc,
+                                    license_hint=spdx,
+                                    token_estimate=max(1, (len(skill_data) + 3) // 4),
+                                    retrieval="raw",
+                                    basis=basis,
+                                    license_path=root_lic_path,
+                                )
+                                if is_new:
                                     added += 1
-                                store.mark_admitted(repo, skill_path, revision)
                                 used_method = "raw"
                                 found_any_path = True
                                 if slug is not None and preferred_prefix is None:
@@ -1257,15 +2285,12 @@ class OnlineDiscovery(SnapshotView):
                                     continue
                                 found_any_path = True
                                 reasons.append(f"package:{exc}")
+                                store.mark_rejected(repo, skill_path, revision)
                                 break
-                        # If the first slug missed all standard raw paths, stop probing raw for this repo
-                        # and fall through to git_archive/github_api instead of burning 404 requests.
                         if not found_any_path and preferred_prefix is None and slug is not None:
                             break
                     if added > 0:
                         return attempted, added, reasons, used_method or "raw"
-                    if attempted > 0 and any(r == "package:security_rejected" for r in reasons):
-                        return attempted, added, reasons, "raw"
                 except DiscoveryError as exc:
                     reasons.append(f"raw:{exc}")
                     continue
@@ -1293,14 +2318,63 @@ class OnlineDiscovery(SnapshotView):
                     if not packages:
                         reasons.append("github:no_matching_package")
                         return attempted, added, reasons, "github_api"
+                    root_lic_bytes: bytes | None = None
+                    root_lic_fetched = False
                     for skill in packages:
                         if added >= remaining_packages or attempted >= remaining_attempts:
                             break
                         attempted += 1
                         try:
-                            if self._admit_github_api(net, repo, revision, skill, entries, basis=basis):
+                            row = entries[skill]
+                            if row.get("mode") != "100644" or row.get("type") != "blob":
+                                raise DiscoveryError("unsafe_package_file")
+                            sha = _oid(row.get("sha"))
+                            size = row.get("size")
+                            if not isinstance(size, int) or size < 1 or size > _FILE_LIMIT:
+                                raise DiscoveryError("package_quota")
+                            data = net.blobs.get(sha)
+                            if data is None:
+                                data = net.get(f"{_API}/repos/{repo}/git/blobs/{sha}", size, raw=True)
+                            if len(data) != size or hashlib.sha1(f"blob {size}\0".encode() + data, usedforsecurity=False).hexdigest() != sha:
+                                raise DiscoveryError("blob_integrity_failed")
+                            net.blobs[sha] = data
+                            directory = str(PurePosixPath(skill).parent)
+                            fallback = PurePosixPath(directory).name.lower() if directory != "." else repo.split("/")[1]
+                            name, desc, lic = _parse_frontmatter_summary(data, fallback)
+                            if not lic and root_lic and not root_lic_fetched:
+                                root_lic_fetched = True
+                                lrow = entries.get(root_lic)
+                                if lrow and lrow.get("mode") == "100644" and lrow.get("type") == "blob":
+                                    lsha = _oid(lrow.get("sha"))
+                                    lsize = lrow.get("size")
+                                    if isinstance(lsize, int) and 1 <= lsize <= _FILE_LIMIT:
+                                        ldata = net.blobs.get(lsha) or net.get(f"{_API}/repos/{repo}/git/blobs/{lsha}", lsize, raw=True)
+                                        if len(ldata) == lsize and hashlib.sha1(f"blob {lsize}\0".encode() + ldata, usedforsecurity=False).hexdigest() == lsha:
+                                            net.blobs[lsha] = ldata
+                                            root_lic_bytes = ldata
+                            spdx = self._screen_skill_md(
+                                data,
+                                name=name,
+                                description=desc,
+                                license_hint=lic,
+                                root_license_bytes=root_lic_bytes,
+                            )
+                            toks = " ".join(sorted(set(tokenize(f"{fallback} {name} {desc}", include_stems=False))))
+                            store.upsert_skills(repo, revision, [(skill, name, desc, spdx, toks)])
+                            _, is_new = store.upsert_catalog_metadata(
+                                repo=repo,
+                                revision=revision,
+                                skill_path=skill,
+                                name=name,
+                                description=desc,
+                                license_hint=spdx,
+                                token_estimate=max(1, (len(data) + 3) // 4),
+                                retrieval="github_api",
+                                basis=basis,
+                                license_path=root_lic,
+                            )
+                            if is_new:
                                 added += 1
-                            store.mark_admitted(repo, skill, revision)
                         except DiscoveryError as exc:
                             reasons.append(f"package:{exc}")
                             store.mark_rejected(repo, skill, revision)
@@ -1312,23 +2386,22 @@ class OnlineDiscovery(SnapshotView):
         return attempted, added, reasons, used_method
 
     def index_stats(self) -> dict[str, int]:
-        db_path = self.root / "metadata.sqlite"
+        db_path = self._db_path()
         if not db_path.exists():
-            return {"repos": 0, "skills": 0, "admitted": 0, "http_cache": 0}
+            return {"repos": 0, "skills": 0, "admitted": 0, "catalog_skills": 0, "cached_skills": 0, "http_cache": 0}
         try:
-            with closing(sqlite3.connect(db_path, timeout=0)) as db:
+            with closing(_connect_db(db_path)) as db:
                 return _MetadataStore(db).index_counts()
         except (OSError, sqlite3.Error):
-            return {"repos": 0, "skills": 0, "admitted": 0, "http_cache": 0}
+            return {"repos": 0, "skills": 0, "admitted": 0, "catalog_skills": 0, "cached_skills": 0, "http_cache": 0}
 
     def expand(self, query: str, *, unmatched_queries: Sequence[str] | None = None) -> dict:
         query_tokens = set(tokenize(query[:8192], include_stems=False))
         facet_terms = self._resolve_query_terms(query, unmatched_queries=unmatched_queries)
-        all_terms = [term for _, ts in facet_terms for term in ts]
         net = _Network()
         try:
             self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
-            with closing(sqlite3.connect(self.root / "metadata.sqlite", timeout=0)) as db:
+            with closing(_connect_db(self._db_path())) as db:
                 store = _MetadataStore(db)
                 with db:
                     db.execute("BEGIN IMMEDIATE")
@@ -1348,40 +2421,59 @@ class OnlineDiscovery(SnapshotView):
                     else:
                         index_queries.append((0, query_tokens))
 
-                    if "raw" in self.retrieval_methods:
-                        for idx, f_toks in index_queries:
+                    for idx, f_toks in index_queries:
+                        if index_added >= _PACKAGE_LIMIT:
+                            break
+                        per_limit = 2 if len(index_queries) > 1 else _PACKAGE_LIMIT
+                        for repo, revision, skill_path in store.search_skill_index(f_toks, self.policy, limit=per_limit):
                             if index_added >= _PACKAGE_LIMIT:
                                 break
-                            per_limit = 2 if len(index_queries) > 1 else _PACKAGE_LIMIT
-                            for repo, revision, skill_path in store.search_skill_index(f_toks, self.policy, limit=per_limit):
-                                if index_added >= _PACKAGE_LIMIT:
-                                    break
-                                key = (repo, revision, skill_path)
-                                if key in seen_index_targets:
-                                    continue
-                                seen_index_targets.add(key)
-                                allowed, basis = self.policy.evaluate(repo, installs=self.policy.min_installs)
-                                if not allowed:
-                                    continue
+                            key = (repo, revision, skill_path)
+                            if key in seen_index_targets:
+                                continue
+                            seen_index_targets.add(key)
+                            allowed, basis = self.policy.evaluate(repo, installs=self.policy.min_installs)
+                            if not allowed:
+                                continue
+                            meta_row = db.execute(
+                                "SELECT name, description, license_hint FROM skill_index WHERE repo = ? AND skill_path = ?",
+                                (repo, skill_path),
+                            ).fetchone()
+                            name = str(meta_row[0]) if meta_row and meta_row[0] else PurePosixPath(skill_path).parent.name
+                            desc = str(meta_row[1]) if meta_row and meta_row[1] else ""
+                            lic = str(meta_row[2]) if meta_row and meta_row[2] else ""
+                            lic_path = store.get_repo_license_path(repo)
+                            token_est = max(1, (len(desc) + 256) // 4)
+                            if not desc and "raw" in self.retrieval_methods:
                                 try:
-                                    lic_path = store.get_repo_license_path(repo)
-                                    if self._admit_raw(net, repo, revision, skill_path, basis=basis, license_path=lic_path):
-                                        index_added += 1
-                                        covered_facet_indices.add(idx)
-                                    store.mark_admitted(repo, skill_path, revision)
+                                    _path(skill_path)
+                                    raw_bytes = net.get(f"{_RAW}/{repo}/{revision}/{skill_path}", _FILE_LIMIT, raw=True)
+                                    name, desc, lic = _parse_frontmatter_summary(raw_bytes, name)
+                                    token_est = max(1, (len(raw_bytes) + 3) // 4)
                                 except DiscoveryError as exc:
                                     index_reasons.append(f"index:{exc}")
-                                    if str(exc) in {
-                                        "license_rejected", "security_rejected", "provenance_rejected",
-                                        "parse_rejected", "package_quota", "unsafe_package_path",
-                                        "unsafe_package_file", "nested_or_invalid_package", "not_found",
-                                    }:
-                                        store.mark_rejected(repo, skill_path, revision)
+                            _, is_new = store.upsert_catalog_metadata(
+                                repo=repo,
+                                revision=revision,
+                                skill_path=skill_path,
+                                name=name,
+                                description=desc,
+                                license_hint=lic,
+                                token_estimate=token_est,
+                                retrieval="raw" if "raw" in self.retrieval_methods else self.retrieval_methods[0],
+                                basis=basis,
+                                license_path=lic_path,
+                            )
+                            if is_new:
+                                index_added += 1
+                                covered_facet_indices.add(idx)
 
                     remaining_facets = [
                         ft for idx, ft in enumerate(facet_terms) if idx not in covered_facet_indices
                     ]
                     if index_added > 0 and (len(facet_terms) <= 1 or not remaining_facets):
+                        with self._lock:
+                            self._view_key = None
                         return {
                             "status": "updated_from_index",
                             "reasons": sorted(set(index_reasons)),
@@ -1399,6 +2491,8 @@ class OnlineDiscovery(SnapshotView):
                     active_terms = [term for _, ts in active_facets for term in ts]
                     if not active_terms:
                         if index_added > 0:
+                            with self._lock:
+                                self._view_key = None
                             return {
                                 "status": "updated_from_index",
                                 "reasons": sorted(set(index_reasons)),
@@ -1427,6 +2521,8 @@ class OnlineDiscovery(SnapshotView):
                     held = db.execute("SELECT expires, hits, reasons FROM search WHERE topic = ?", (cache_key,)).fetchone()
                     if held and held[0] > time.time():
                         if index_added > 0:
+                            with self._lock:
+                                self._view_key = None
                             return {
                                 "status": "updated_from_index",
                                 "reasons": sorted(set(index_reasons + json.loads(held[2]))),
@@ -1463,6 +2559,9 @@ class OnlineDiscovery(SnapshotView):
                     )
                     db.execute("DELETE FROM search WHERE expires < ?", (time.time(),))
                     total_added = index_added + added
+                    if total_added > 0:
+                        with self._lock:
+                            self._view_key = None
                     all_reasons = sorted(set(index_reasons + reasons))
                     status = "updated" if total_added else ("no_verified_package" if hits else "no_approved_match")
                     payload = {

@@ -63,7 +63,7 @@ def upstream(tmp_path, monkeypatch):
         elif path == "/search/repositories":
             assert args["q"] == ["watercolor skill in:name,description,topics is:public"]
             data = {"items": [{"full_name": REPO}]}
-        elif path == f"/repos/{REPO}/commits/HEAD":
+        elif path in (f"/repos/{REPO}/commits/HEAD", f"/repos/{REPO}/commits/{PIN}"):
             data = {"sha": PIN, "commit": {"tree": {"sha": TREE}}}
         elif path == f"/repos/{REPO}/git/trees/{TREE}":
             data = {"sha": TREE, "truncated": fixture["truncated"], "tree": rows}

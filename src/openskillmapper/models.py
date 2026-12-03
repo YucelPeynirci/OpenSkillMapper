@@ -239,6 +239,7 @@ class SkillRecord:
     provenance: ProvenanceRecord | None = None
     license_verdict: LicenseVerdict | None = None
     security_report: SecurityReport | None = None
+    materialized: bool = True
 
     @property
     def is_verified(self) -> bool:
@@ -269,6 +270,7 @@ class SkillRecord:
             "provenance": self.provenance.to_dict() if self.provenance else None,
             "license_verdict": self.license_verdict.to_dict() if self.license_verdict else None,
             "security_report": self.security_report.to_dict() if self.security_report else None,
+            "materialized": self.materialized,
         }
 
 

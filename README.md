@@ -13,7 +13,7 @@ Any MCP-compatible model or agent can connect to OpenSkillMapper over standard *
 
 | Capability | OpenSkillMapper |
 | --- | --- |
-| **Two-stage MCP retrieval** | `search_skills` returns deduplicated metadata (`skill_id`, `name`, `description`, `token_estimate`, `source`, `license`, `supporting_files`) without loading bodies; `load_skills` loads verified original `SKILL.md` contents for agent-selected IDs in one call with optional `token_budget` (never silently truncating — reports `skipped_budget`) |
+| **Two-stage MCP retrieval & LFU cache** | `search_skills` grows and searches a metadata-first SQLite catalog (`skill_id`, `name`, `description`, `token_estimate`, `source`, `license`, `supporting_files`, `cached`) without keeping skill bodies in RAM or eagerly caching remote packages; `load_skills` downloads (when uncached/evicted), verifies, and batch-loads original `SKILL.md` contents with optional `token_budget` (never silently truncating — reports `skipped_budget`) and a bounded SQLite-backed LFU disk cache |
 | **Standard protocols only** | Agent Skills (`SKILL.md`) + MCP `stdio` and Streamable HTTP (`2025-03-26` / `2024-11-05`), plus shared CLI (`openskillmapper` / `osm`) and Python API |
 | **Trusted-source ingestion & on-demand updates** | Explicit allowlist (`local_dir` or full-SHA pinned `git_repo` with required `allowed_hosts`), `openskillmapper.lock/v1`, staged updates with automatic rollback, and on-demand discovery of newly released skills |
 | **Mandatory license & security gates** | Deterministic SPDX license policy enforcement, on-read SHA-256 tree integrity checks, and static scanning (`OSM-SEC-*`: prompt injection, obfuscation, malicious scripts, supply-chain hooks, symlink/binary checks) |
@@ -168,10 +168,21 @@ configure `retrieval_methods: ["git_archive", "github_api"]` and omit `raw`.
 Archive and raw retrieval trust HTTPS responses at the pinned revision rather
 than independently reconstructing the Git object tree.
 
-Each inspected repository also populates a lightweight local metadata index
-(`metadata.sqlite` under `--cache-dir/discovery/`) with frontmatter summaries of
-its skills. Subsequent queries check this local index before external search APIs,
-while already admitted packages are reused offline with zero network requests.
+Each inspected repository populates the persistent SQLite metadata catalog
+(`metadata.sqlite` under `--cache-dir/discovery/`, table `catalog_skills`) with
+screened frontmatter summaries, pinned commit SHAs, and license/security metadata
+without eagerly writing remote package files to disk or holding full `SKILL.md`
+bodies in RAM. Full skill files are downloaded, verified through provenance,
+license, and security gates, and cached on disk on demand when `load_skills` (or
+`load_skill_file` / `skill://` resources) requests them. Disk cache capacity is
+configurable via `cache.max_skills` and `cache.max_bytes` in
+`openskillmapper.discovery/v2` (or CLI flags `--cache-max-skills` /
+`--cache-max-bytes`). When the disk cache reaches capacity, least-frequently-used
+(LFU) skill files are evicted first, breaking ties by oldest-used; usage counters
+are incremented and persisted in SQLite only after verified successful loads.
+Evicted skills retain their catalog metadata so they remain searchable and can be
+transparently re-downloaded and re-verified on future `load_skills` calls, while
+existing verified cache entries are preserved across restarts and upgrades.
 
 The lookup examines at most 24 results per provider, three repositories, and four
 candidate packages per attempt, targeting a 20-second deadline, 24 requests, and

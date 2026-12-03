@@ -142,12 +142,22 @@ def _cmd_search(args: argparse.Namespace) -> int:
 
 def _cmd_load(args: argparse.Namespace) -> int:
     catalog = SkillCatalog.load_sqlite(args.db)
-    discovery = (OnlineDiscovery(args.discovery_config, args.cache_dir, license_policy=catalog.license_policy)
-                 if args.discovery_config else None)
+    discovery = (
+        OnlineDiscovery(
+            args.discovery_config,
+            args.cache_dir,
+            license_policy=catalog.license_policy,
+            cache_max_skills=args.cache_max_skills,
+            cache_max_bytes=args.cache_max_bytes,
+        )
+        if args.discovery_config else None
+    )
     local = discovery.local_view(catalog) if discovery else catalog
     payload = local.load_skills(
         args.skill_ids,
         token_budget=args.token_budget,
+        ensure_materialized=discovery.materialize_skill if discovery else None,
+        on_loaded=discovery.record_successful_loads if discovery else None,
     )
     if args.json:
         print(json.dumps(payload, indent=2))
@@ -165,6 +175,9 @@ def _cmd_load(args: argparse.Namespace) -> int:
             print(f"Skipped (token_budget): {', '.join(skipped_ids)}")
         if payload.get("not_found"):
             print(f"Not found: {', '.join(payload['not_found'])}")
+        if payload.get("failed"):
+            failed_txt = ", ".join(f"{f['skill_id']} ({f['reason']})" for f in payload["failed"])
+            print(f"Failed: {failed_txt}")
     return 0
 
 
@@ -398,6 +411,8 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
         cache_dir=args.cache_dir,
         demand_sources_config=args.demand_sources_config,
         discovery_config=args.discovery_config,
+        cache_max_skills=args.cache_max_skills,
+        cache_max_bytes=args.cache_max_bytes,
     )
     if args.transport == "http":
         server.serve_http(host=args.http_host, port=args.http_port, endpoint=args.http_path)
@@ -443,8 +458,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_ld = sub.add_parser("load", help="Load verified original SKILL.md contents for selected skill IDs.")
     p_ld.add_argument("skill_ids", nargs="+", help="One or more skill IDs selected from search.")
     p_ld.add_argument("--db", default=DEFAULT_DB_PATH)
-    p_ld.add_argument("--discovery-config", help="Include locally cached skills from online discovery.")
+    p_ld.add_argument("--discovery-config", help="Include locally cached skills from online discovery and download on demand.")
     p_ld.add_argument("--cache-dir", default=DEFAULT_CACHE_DIR)
+    p_ld.add_argument("--cache-max-skills", type=int, default=None, help="Override max cached remote skill packages on disk (LFU eviction).")
+    p_ld.add_argument("--cache-max-bytes", type=int, default=None, help="Override max cached remote skill bytes on disk (LFU eviction).")
     p_ld.add_argument("--token-budget", type=int, default=None, help="Optional total token budget (never truncates; reports skipped skills).")
     p_ld.add_argument("--json", action="store_true")
     p_ld.set_defaults(func=_cmd_load)
@@ -526,6 +543,8 @@ def build_parser() -> argparse.ArgumentParser:
     discovery_options.add_argument("--demand-sources-config", help="Legacy pinned-source scans on search_skills misses.")
     p_mc.add_argument("--lockfile", help="Optional lockfile path updated when refresh_skills(apply=true) runs.")
     p_mc.add_argument("--cache-dir", default=DEFAULT_CACHE_DIR)
+    p_mc.add_argument("--cache-max-skills", type=int, default=None, help="Override max cached remote skill packages on disk (LFU eviction).")
+    p_mc.add_argument("--cache-max-bytes", type=int, default=None, help="Override max cached remote skill bytes on disk (LFU eviction).")
     p_mc.add_argument("--allow-dir", action="append", help="Directory the audit_skill tool may read (repeatable). Without it audit_skill is disabled.")
     p_mc.set_defaults(func=_cmd_mcp)
 

@@ -17,6 +17,10 @@
     "raw",
     "github_api"
   ],
+  "cache": {
+    "max_skills": 128,
+    "max_bytes": 67108864
+  },
   "trust_policy": {
     "mode": "policy",
     "allowed_repositories": [

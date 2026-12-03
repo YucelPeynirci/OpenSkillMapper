@@ -59,6 +59,8 @@ class MCPServer:
         cache_dir: Path | str = DEFAULT_CACHE_DIR,
         demand_sources_config: Path | str | None = None,
         discovery_config: Path | str | None = None,
+        cache_max_skills: int | None = None,
+        cache_max_bytes: int | None = None,
     ) -> None:
         self._base_catalog = catalog
         self.allowed_roots = [Path(r).expanduser().resolve() for r in (allowed_roots or [])]
@@ -69,8 +71,16 @@ class MCPServer:
         self._lock = threading.RLock()
         if discovery_config and demand_sources_config:
             raise ValueError("Choose discovery config or legacy demand sources, not both")
-        self._online = (OnlineDiscovery(discovery_config, self.cache_dir, license_policy=catalog.license_policy)
-                        if discovery_config else None)
+        self._online = (
+            OnlineDiscovery(
+                discovery_config,
+                self.cache_dir,
+                license_policy=catalog.license_policy,
+                cache_max_skills=cache_max_skills,
+                cache_max_bytes=cache_max_bytes,
+            )
+            if discovery_config else None
+        )
         self._legacy_demand = DemandCatalog(demand_sources_config, self.cache_dir) if demand_sources_config else None
         self._demand = self._online or self._legacy_demand
 
@@ -280,9 +290,20 @@ class MCPServer:
         if not uri.startswith("skill://"):
             raise ValueError(f"Unsupported resource URI: {uri}")
         rest = uri[len("skill://"):]
+        view = self.catalog
         if "/" in rest:
             skill_id, file_path = rest.split("/", 1)
-            loaded = self.catalog.load_skill_file(skill_id, file_path)
+            if self._online is not None:
+                try:
+                    sk = view.get_skill(skill_id)
+                except KeyError:
+                    sk = None
+                if sk is not None and not sk.materialized:
+                    mat, err = self._online.materialize_skill(sk.skill_id, frozenset({sk.skill_id}))
+                    if err is not None or mat is None:
+                        raise ValueError(f"Failed to download/verify skill '{sk.skill_id}': {err}")
+                    view = self.catalog
+            loaded = view.load_skill_file(skill_id, file_path)
             return {
                 "contents": [
                     {
@@ -292,7 +313,19 @@ class MCPServer:
                     }
                 ]
             }
-        loaded = self.catalog.load_skill(rest, include_body=True)
+        if self._online is not None:
+            try:
+                sk = view.get_skill(rest)
+            except KeyError:
+                sk = None
+            if sk is not None and not sk.materialized:
+                mat, err = self._online.materialize_skill(sk.skill_id, frozenset({sk.skill_id}))
+                if err is not None or mat is None:
+                    raise ValueError(f"Failed to download/verify skill '{sk.skill_id}': {err}")
+                view = self.catalog
+        loaded = view.load_skill(rest, include_body=True)
+        if self._online is not None and loaded.get("skill_id"):
+            self._online.record_successful_loads([str(loaded["skill_id"])])
         return {
             "contents": [
                 {
@@ -332,28 +365,72 @@ class MCPServer:
                     result["discovery"] = status
             return result
 
-        with self._lock:
-            if name == "load_skills":
-                skill_ids = arguments.get("skill_ids")
-                if not isinstance(skill_ids, list):
-                    raise ValueError("skill_ids must be a list of skill IDs")
-                token_budget = arguments.get("token_budget")
-                return self.catalog.load_skills(
-                    skill_ids,
-                    token_budget=int(token_budget) if token_budget is not None else None,
-                )
+        if name == "load_skills":
+            skill_ids = arguments.get("skill_ids")
+            if not isinstance(skill_ids, list):
+                raise ValueError("skill_ids must be a list of skill IDs")
+            token_budget = arguments.get("token_budget")
+            if self._online is not None:
+                view = self.catalog
+                pin_ids: list[str] = []
+                for sid in skill_ids:
+                    s = str(sid).strip()
+                    if not s:
+                        continue
+                    try:
+                        pin_ids.append(view.get_skill(s).skill_id)
+                    except KeyError:
+                        pin_ids.append(s)
+                with self._online.pin_skills(pin_ids):
+                    view = self.catalog
+                    return view.load_skills(
+                        skill_ids,
+                        token_budget=int(token_budget) if token_budget is not None else None,
+                        ensure_materialized=self._online.materialize_skill,
+                        on_loaded=self._online.record_successful_loads,
+                    )
+            return self.catalog.load_skills(
+                skill_ids,
+                token_budget=int(token_budget) if token_budget is not None else None,
+            )
 
-            if name == "load_skill_file":
-                skill_id = str(arguments.get("skill_id", ""))
-                file_path = str(arguments.get("file_path", ""))
-                offset = int(arguments.get("offset", 0))
-                max_chars = int(arguments.get("max_chars", 24000))
-                return self.catalog.load_skill_file(
-                    skill_id,
-                    file_path,
-                    offset=offset,
-                    max_chars=max_chars,
-                )
+        if name == "load_skill_file":
+            skill_id = str(arguments.get("skill_id", ""))
+            file_path = str(arguments.get("file_path", ""))
+            offset = int(arguments.get("offset", 0))
+            max_chars = int(arguments.get("max_chars", 24000))
+            if self._online is not None:
+                view = self.catalog
+                try:
+                    sk = view.get_skill(skill_id)
+                except KeyError:
+                    sk = None
+                pin_id = sk.skill_id if sk is not None else skill_id
+                with self._online.pin_skills([pin_id]):
+                    view = self.catalog
+                    try:
+                        sk = view.get_skill(skill_id)
+                    except KeyError:
+                        sk = None
+                    if sk is not None and (not sk.materialized or not sk.skill_path or not Path(sk.skill_path).exists()):
+                        mat, err = self._online.materialize_skill(sk.skill_id, frozenset({sk.skill_id}))
+                        if err is not None or mat is None:
+                            raise ValueError(f"Failed to download/verify skill '{sk.skill_id}': {err}")
+                        view = self.catalog
+                    return view.load_skill_file(
+                        skill_id,
+                        file_path,
+                        offset=offset,
+                        max_chars=max_chars,
+                    )
+            return self.catalog.load_skill_file(
+                skill_id,
+                file_path,
+                offset=offset,
+                max_chars=max_chars,
+            )
+
+        with self._lock:
 
             if name == "refresh_skills":
                 if self.sources_config is None:

@@ -162,19 +162,29 @@ def test_git_archive_discovery_local_index_and_offline_reuse(tmp_path, monkeypat
     assert all("AcmeCorpSecret" not in u and "api.github.com" not in u for u in calls)
     assert all("blocked-org" not in u and "low-trust" not in u for u in calls)
 
-    stats = server._demand.index_stats()
+    assert server._online is not None
+    stats = server._online.index_stats()
     assert stats["repos"] == 1
     assert stats["skills"] == 3
-    assert stats["admitted"] == 1
+    assert stats["catalog_skills"] == 2
+    assert stats["cached_skills"] == 0
 
+    # Second search is answered directly from the persistent metadata catalog (0 network calls).
     calls.clear()
     second = _mcp_search_skills(server, "copywriting landing pages headlines")
     assert [s["name"] for s in second["results"]] == ["copywriting"]
-    assert second["discovery"]["status"] == "updated_from_index"
-    assert second["discovery"]["github_api_requests"] == 0
-    assert second["discovery"]["index_hits"] == 1
-    assert all(urlsplit(u).netloc == "raw.githubusercontent.com" for u in calls)
-    assert len(calls) == 2
+    assert "discovery" not in second
+    assert not calls
+
+    # Files are downloaded and verified on load_skills.
+    seo_id = first["results"][0]["skill_id"]
+    loaded_resp = server.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "load_skills", "arguments": {"skill_ids": [seo_id]},
+    }})
+    assert loaded_resp is not None and not loaded_resp["result"]["isError"], loaded_resp
+    loaded = json.loads(loaded_resp["result"]["content"][0]["text"])
+    assert [s["name"] for s in loaded["loaded_skills"]] == ["seo-audit"]
+    assert server._online.index_stats()["cached_skills"] == 1
 
     def fail_network(*args, **kwargs):
         raise AssertionError("Network should not be touched for warm offline reuse")
@@ -184,6 +194,8 @@ def test_git_archive_discovery_local_index_and_offline_reuse(tmp_path, monkeypat
     warm = _mcp_search_skills(reopened, "technical SEO audit crawlability")
     assert [s["name"] for s in warm["results"]] == ["seo-audit"]
     assert "discovery" not in warm
+    warm_load = reopened.call_tool("load_skills", {"skill_ids": [seo_id]})
+    assert [s["name"] for s in warm_load["loaded_skills"]] == ["seo-audit"]
 
 
 def test_zip_archive_rejects_symlinks_unlicensed_and_unsafe_skills(tmp_path, monkeypatch):

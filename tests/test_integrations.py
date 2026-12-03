@@ -213,7 +213,7 @@ def test_on_demand_discovery_and_refresh_via_mcp_and_cli(tmp_path: Path, capsys:
     assert applied["applied"] is True and applied["has_updates"] is True
     assert applied["sources"][0]["new_skills"] == ["skill-two"]
     assert len(server.catalog.skills) == 2
-    searched = server.call_tool("search_skills", {"query": "observability trace"})
+    searched = server.call_tool("search_skills", {"query": "observability"})
     assert any(s["name"] == "skill-two" for s in searched["results"])
     loaded = server.call_tool("load_skills", {"skill_ids": [searched["results"][0]["skill_id"]]})
     assert any(s["name"] == "skill-two" for s in loaded["loaded_skills"])

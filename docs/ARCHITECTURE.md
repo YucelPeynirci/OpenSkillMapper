@@ -13,7 +13,7 @@ OpenSkillMapper is a **universal, local-first, MCP-first, Apache-2.0** engine fo
    - `load_skill_file`: Loads individual supporting files on demand with SHA-256 verification and pagination.
    - Skill selection, task analysis, and natural-language reasoning stay in the calling agent.
 5. **On-demand discovery of updates**: Trusted Git sources can be checked on demand (`check-updates` / `update` / optional `refresh_skills` MCP tool) with staged verification and automatic rollback.
-6. **Opt-in discovery on misses**: `discovery.py` queries public metadata on `search_skills` misses, materializes selected packages from policy-approved repositories, and publishes verified SQLite snapshots. The CLI and MCP reuse the same local indexing and verified loading pipeline.
+6. **Metadata-first discovery & bounded LFU disk cache**: `discovery.py` grows a persistent SQLite metadata catalog (`catalog_skills` in `metadata.sqlite`) during `search_skills` misses without retaining full `SKILL.md` bodies in RAM or eagerly storing remote package trees on disk. Full package files are downloaded, verified through all trust gates, and cached lazily on `load_skills` / `load_skill_file` / `skill://` resource reads. Disk cache capacity (`max_skills`, `max_bytes`) is configurable via discovery config or CLI flags. When full, cached files are evicted by LFU with oldest-used tie-breaking (`use_count`, `last_used_seq`, `cached_at`), with usage counters incremented and persisted only on verified successful loads. Evicted skills keep their catalog metadata and are transparently re-downloaded and re-verified when requested again, and existing verified cache entries (including legacy snapshots) are preserved across restarts.
 
 ## Module Layout
 
