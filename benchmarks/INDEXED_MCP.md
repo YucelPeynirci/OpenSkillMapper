@@ -13,3 +13,8 @@ The live mixed batch uses no source manifest. Its two expected verified packages
 The JSON report includes elapsed MCP round-trip time (excluding startup), requests, and response-body bytes read by the application. These are not wire-traffic counts: they exclude HTTP headers, TLS overhead, and unread response bodies. The load trace observes the installed loader's counters and does not change the MCP contract. Live ranking, latency, package revisions, and audit outcomes can change. This is not a labeled retrieval or autonomous agent evaluation.
 
 See the [historical v0.11 benchmark](https://github.com/YucelPeynirci/OpenSkillMapper/blob/5b9f58b/benchmarks/INDEXED_MCP.md) for the earlier search and allowlist-based load measurements.
+## Recorded run (one sample, isolated 0.12.0 wheel, live public data)
+
+Search (cold fresh cache / warm cache; one request and about 1.1-1.3 KB of response bodies per cold query, zero on warm): CSS 976/17 ms, SwiftUI 1090/17 ms, Playwright 943/17 ms, PostgreSQL 775/17 ms, accessibility audit 506/17 ms, four-topic query 2184/57 ms (4 requests, 4927 bytes cold).
+
+Mixed load of four unlisted repositories: cold 28.6 s, 35 GitHub/index requests, 318,658 response-body bytes for the whole batch. Verified: `mattpocock/skills/tdd` and `microsoft/playwright-cli/playwright-cli`. Rejected with individual reasons: `squirrelscan/skills/accessibility-audit` (`security_rejected`, OSM-SEC-001) and `currents-dev/playwright-best-practices-skill/playwright-best-practices` (`package_quota`). Warm and offline-restart replays returned identical entries with 0 requests and 0 bytes (22 ms and 19 ms). Pinned revisions are current default-branch commits at run time and will change.
