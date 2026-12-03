@@ -68,7 +68,7 @@ class MCPServer:
         self.cache_dir = Path(cache_dir).expanduser().resolve()
         self._lock = threading.RLock()
         self._indexed = IndexedSkills(
-            self.cache_dir, sources_config=self.sources_config, offline=offline,
+            self.cache_dir, offline=offline,
             cache_max_skills=cache_max_skills, cache_max_bytes=cache_max_bytes,
         )
 

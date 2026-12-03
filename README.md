@@ -1,20 +1,20 @@
 # OpenSkillMapper
 
-OpenSkillMapper is a small MCP service for finding Agent Skills and loading the exact `SKILL.md` files an agent selects. It uses the public skills.sh index for discovery, and verifies content from explicitly trusted, pinned sources before serving it. No model calls, background service, or required third-party Python dependencies.
+OpenSkillMapper is a small MCP service for finding Agent Skills and loading the exact `SKILL.md` files an agent selects. It uses the public skills.sh index for discovery and verifies each selected public GitHub package at an immutable commit before serving it. No model calls, background service, or required third-party Python dependencies.
 
 ## Quickstart
 
 Requires Python 3.10+. Install a tested, pinned wheel in an isolated environment:
 
 ```sh
-uv tool install /path/to/openskillmapper-0.11.0-py3-none-any.whl
+uv tool install /path/to/openskillmapper-0.12.0-py3-none-any.whl
 ```
 
 Use standard MCP `stdio` or optional Streamable HTTP (loopback by default):
 
 ```sh
-osm mcp --sources-config catalog/trusted-sources.json
-osm mcp --transport http --sources-config catalog/trusted-sources.json
+osm mcp
+osm mcp --transport http
 ```
 
 The HTTP endpoint defaults to `http://127.0.0.1:8765/mcp`. For common JSON-based stdio configuration, use absolute paths:
@@ -24,7 +24,7 @@ The HTTP endpoint defaults to `http://127.0.0.1:8765/mcp`. For common JSON-based
   "mcpServers": {
     "openskillmapper": {
       "command": "/path/to/osm",
-      "args": ["mcp", "--sources-config", "/path/to/trusted-sources.json", "--cache-dir", "/path/to/cache"]
+      "args": ["mcp", "--cache-dir", "/path/to/cache"]
     }
   }
 }
@@ -46,8 +46,7 @@ Optional tools: `refresh_skills` for explicit source management (`--sources-conf
 
 ```sh
 osm search 'CSS, SwiftUI, Playwright, PostgreSQL' --limit 8 --json
-osm load openai/skills/playwright cloudflare/skills/wrangler \
-  --sources-config catalog/trusted-sources.json --json
+osm load microsoft/playwright-cli/playwright-cli mattpocock/skills/tdd --json
 
 osm ingest --source ./skills --db ./catalog.db
 osm search 'browser testing' --db ./catalog.db --offline --json
@@ -58,7 +57,7 @@ osm verify --db ./catalog.db --reaudit
 from openskillmapper import IndexedSkills, SkillCatalog
 
 catalog = SkillCatalog.load_sqlite("./catalog.db")  # empty catalog if absent
-mapper = IndexedSkills("./cache", sources_config="catalog/trusted-sources.json")
+mapper = IndexedSkills("./cache")
 metadata = mapper.search(catalog, "Playwright, browser testing", limit=5)
 # Select IDs yourself; ranked candidates are not automatically trusted.
 pack = mapper.load(catalog, ["openai/skills/playwright"])
@@ -68,11 +67,11 @@ Explicit `sync`, `check-updates` and `update` commands continue to manage the lo
 
 ### Trust and cache
 
-Online search needs no source manifest. Remote loading requires an administrator-managed `--sources-config` with an exact GitHub repository, allowed host, and immutable commit SHA; installs and popularity do not establish trust. The loader checks the pinned tree and Git blob hashes, verifies license evidence, runs the static scanner, and requires exact SHA-256 inventory matches on reads. Static auditing is not a security guarantee. The service never runs package code.
+On a cache miss, the loader checks that GitHub confirms the requested repository is public, pins its default branch to the current commit, and uses that commit's tree to locate the package. It downloads only the package and applicable license files, not a clone or archive. It checks Git blob hashes, verifies open-source license evidence, runs the static scanner, and requires exact SHA-256 inventory matches on reads. Install counts do not affect verification. Static auditing is not a security guarantee; the service never runs package code.
 
 `--cache-dir` stores bounded search metadata and a verified-package LFU cache (default 128 packages / 64 MiB; `--cache-max-skills` / `--cache-max-bytes`). Eviction uses lowest successful load count, then oldest use; metadata and usage history survive eviction. The loader rejects over-limit packages instead of silently dropping supporting files (16 files, 768 KiB total, 256 KiB per file). For a root `SKILL.md` it inspects the standard package directories (`references`, `templates`, `scripts`, `assets`) and license evidence, not unrelated repository files. Keep the cache and source manifest writable only by the server account.
 
-**Upgrading from 0.10:** Remove `--discovery-config`, `--demand-sources-config`, and search ranking flags. Use `--sources-config` for pinned remote loads, or `--offline` for local-only searches. The existing local SQLite catalog continues to work. The `indexed-v1` cache is separate from the old discovery cache: old packages and IDs are not auto-imported under the new trust policy. They are left untouched for rollback; choose new IDs from indexed search. Keep the previous verified wheel and its checksum for rollback.
+**Upgrading to 0.12:** Remove `--sources-config` from `osm load` and `sources_config` from `IndexedSkills(...)`. For `osm mcp`, keep the flag only if you use explicit `refresh_skills`; it no longer restricts remote loads. Use `--offline` to disable new public lookups. Existing verified `indexed-v1` packages remain at their recorded commits while cached. Use a fresh `--cache-dir` to resolve current commits immediately. Keep the previous verified wheel and its checksum for rollback.
 
 ## Development and evidence
 

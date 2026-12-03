@@ -1,6 +1,6 @@
 # Real-corpus benchmark
 
-Corpus: 63 verified skills from `anthropics/skills` and `openclaw/openclaw` (pinned commits, see `catalog/trusted-sources.json`). 42 hand-written queries, hand-labelled gold skills. Eligibility filtering disabled for every engine (`include_ineligible`).
+Corpus: 63 verified skills from `anthropics/skills` and `openclaw/openclaw` (pinned commits, see the [historical source manifest](https://github.com/YucelPeynirci/OpenSkillMapper/blob/5b9f58b/catalog/trusted-sources.json)). 42 hand-written queries, hand-labelled gold skills. Eligibility filtering disabled for every engine (`include_ineligible`).
 
 | Engine | Recall@1 | Recall@3 | Recall@5 | MRR@5 | NDCG@5 | p50 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

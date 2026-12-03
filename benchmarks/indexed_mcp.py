@@ -1,6 +1,6 @@
 """Measure real indexed MCP search and mixed-batch loading using an installed CLI.
 
-Run from the repository root: python benchmarks/indexed_mcp.py --cli osm
+Run from the project root: python benchmarks/indexed_mcp.py --cli /path/to/venv/bin/osm
 """
 from __future__ import annotations
 
@@ -14,16 +14,40 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 QUERIES = ('CSS', 'SwiftUI', 'Playwright', 'PostgreSQL', 'accessibility audit', 'CSS, SwiftUI, Playwright, PostgreSQL')
-LOAD_IDS = ('openai/skills/playwright', 'cloudflare/skills/wrangler',
-            'supabase/agent-skills/supabase-postgres-best-practices', 'example/not-trusted/no-skill')
+LOAD_CASES = {
+    'mattpocock/skills/tdd': None,
+    'squirrelscan/skills/accessibility-audit': 'security_rejected',
+    'microsoft/playwright-cli/playwright-cli': None,
+    'currents-dev/playwright-best-practices-skill/playwright-best-practices': 'package_quota',
+}
+# Observe response bodies and requests already counted by the installed loader,
+# without changing the MCP result or fetching anything a second time.
+_TRACE = '''
+import json, runpy, sys
+from openskillmapper.discovery import _Network
+original = _Network.get
+def measure(self, url, limit, **kwargs):
+    n, b = self.requests, self.bytes
+    try:
+        return original(self, url, limit, **kwargs)
+    finally:
+        print(json.dumps({'requests': self.requests - n, 'response_bytes': self.bytes - b}), file=sys.stderr)
+_Network.get = measure
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+'''
 
 
 @contextmanager
-def connect(cli, cache, sources, *, offline=False):
-    cmd = [cli, 'mcp', '--db', str(cache / 'catalog.db'), '--cache-dir', str(cache), '--sources-config', str(sources)]
+def connect(cli, cache, *, offline=False, trace=None, cli_python=None):
+    cmd = [cli, 'mcp', '--db', str(cache / 'catalog.db'), '--cache-dir', str(cache)]
+    if trace is not None:
+        if cli_python is None:
+            raise ValueError('load tracing needs the installed CLI interpreter')
+        cmd[:0] = [cli_python, '-c', _TRACE]
     if offline:
         cmd.append('--offline')
-    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=trace, text=True) as process:
         stdin, stdout = process.stdin, process.stdout
         assert stdin is not None and stdout is not None
         counter = 0
@@ -66,7 +90,7 @@ def measure(args):
     measurements = {query: [] for query in QUERIES}
     for _ in range(args.samples):
         for query in QUERIES:
-            with TemporaryDirectory(prefix='osm-search-') as temp, connect(args.cli, Path(temp), args.sources) as call:
+            with TemporaryDirectory(prefix='osm-search-') as temp, connect(args.cli, Path(temp)) as call:
                 params = {'query': query, 'limit': 5}
                 cold_ms, cold = call('search_skills', params)
                 warm_ms, warm = call('search_skills', params)
@@ -79,22 +103,38 @@ def measure(args):
                     'descriptions_available': sum(item['description'] is not None for item in cold['results']),
                     'token_estimates_available': sum(item['token_estimate'] is not None for item in cold['results']),
                 })
+    success = [sid for sid, error in LOAD_CASES.items() if error is None]
+    cli_python = str(Path(args.cli).absolute().with_name('python'))
     with TemporaryDirectory(prefix='osm-load-') as temp:
         cache = Path(temp)
-        with connect(args.cli, cache, args.sources) as call:
-            load_ms, cold = call('load_skills', {'skill_ids': LOAD_IDS})
-        with connect(args.cli, cache, args.sources, offline=True) as call:
-            replay_ms, replay = call('load_skills', {'skill_ids': LOAD_IDS[:2]})
-        assert [entry['skill_id'] for entry in cold['loaded_skills']] == list(LOAD_IDS[:2])
-        assert {entry['skill_id']: entry['error_code'] for entry in cold['failed']} == {
-            LOAD_IDS[2]: 'package_quota', LOAD_IDS[3]: 'untrusted_source',
-        }
-        assert replay['loaded_skills'] == cold['loaded_skills'] and not replay['failed']
+
+        def load(label, ids, *, offline=False):
+            with (cache / label).open('w+', encoding='utf-8') as trace:
+                with connect(args.cli, cache, offline=offline, trace=trace, cli_python=cli_python) as call:
+                    elapsed, result = call('load_skills', {'skill_ids': ids})
+                trace.seek(0)
+                observations = [json.loads(line) for line in trace]
+            return elapsed, result, {key: sum(row[key] for row in observations)
+                                     for key in ('requests', 'response_bytes')}
+
+        load_ms, cold, load_net = load('cold', list(LOAD_CASES))
+        warm_ms, warm, warm_net = load('warm', success)
+        replay_ms, replay, replay_net = load('offline', success, offline=True)
+        expected = {sid: error for sid, error in LOAD_CASES.items() if error is not None}
+        if ([entry['skill_id'] for entry in cold['loaded_skills']] != success
+                or {entry['skill_id']: entry['error_code'] for entry in cold['failed']} != expected):
+            raise RuntimeError(f'Unexpected live batch: {cold["failed"]}')
+        assert all(entry['reason'] for entry in cold['failed'])
+        assert load_net['requests'] > 0 and load_net['response_bytes'] > 0
+        for repeated, net in ((warm, warm_net), (replay, replay_net)):
+            assert repeated['loaded_skills'] == cold['loaded_skills'] and not repeated['failed']
+            assert net == {'requests': 0, 'response_bytes': 0}
     return {
         'search': {query: {'median_cold_ms': median(row['cold_ms'] for row in rows),
                            'median_warm_ms': median(row['warm_ms'] for row in rows), 'runs': rows}
                    for query, rows in measurements.items()},
-        'load': {'cold_ms': load_ms, 'offline_replay_ms': replay_ms,
+        'load': {'cold_ms': load_ms, 'warm_ms': warm_ms, 'offline_replay_ms': replay_ms,
+                 'cold_network': load_net, 'warm_network': warm_net, 'offline_network': replay_net,
                  'verified': [{key: item[key] for key in ('skill_id', 'pinned_revision', 'skill_md_sha256', 'total_chars')}
                               for item in cold['loaded_skills']], 'rejected': cold['failed']},
     }
@@ -102,7 +142,6 @@ def measure(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--cli', default='osm', help='Path to an installed osm CLI')
-    parser.add_argument('--sources', type=Path, default=Path('catalog/trusted-sources.json'))
+    parser.add_argument('--cli', required=True, help="Path to a venv's installed osm CLI (alongside python)")
     parser.add_argument('--samples', type=int, default=3, choices=range(1, 11))
     print(json.dumps(measure(parser.parse_args()), indent=2))

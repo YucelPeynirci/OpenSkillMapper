@@ -17,7 +17,7 @@ import tempfile
 import threading
 import time
 from urllib.error import HTTPError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .catalog import SkillCatalog, SkillLoadError
@@ -27,7 +27,6 @@ from .models import LicenseCategory, SkillRecord, TrustedSource, TrustTier
 from .parser import SKILL_FILENAMES, parse_skill_dir
 from .provenance import verify_skill_provenance
 from .security_gate import audit_skill
-from .sources import load_trusted_sources
 
 _REPO = re.compile(r"[a-z0-9][a-z0-9-]{0,38}/[a-z0-9_][a-z0-9_.-]{0,99}")
 _SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,95}")
@@ -439,16 +438,36 @@ def _path(value) -> str:
     return value
 
 
-def _tree(net: _Network, repo: str, *, ref: str = "HEAD") -> tuple[str, dict[str, dict]]:
+def _tree(net: _Network, repo: str) -> tuple[str, dict[str, dict]]:
     url = f"{_API}/repos/{repo}"
-    commit = net.json(f"{url}/commits/{ref}")
     try:
-        revision = _oid(commit["sha"])
-        tree = _oid(commit["commit"]["tree"]["sha"])
+        repository = net.json(url, _METADATA_LIMIT)
+    except DiscoveryError as exc:
+        if str(exc) == 'not_found':
+            raise DiscoveryError('repository_unavailable') from None
+        raise
+    name = repository.get('full_name')
+    if (not isinstance(name, str) or name.lower() != repo
+            or repository.get('private') is not False or repository.get('visibility') != 'public'):
+        raise DiscoveryError('repository_not_public')
+    branch = repository.get('default_branch')
+    if (not isinstance(branch, str) or not 1 <= len(branch) <= 255
+            or any(part in {'', '.', '..'} for part in branch.split('/'))
+            or any(ord(char) < 32 or ord(char) == 127 for char in branch)):
+        raise DiscoveryError('invalid_metadata')
+    try:
+        head = net.json(f"{url}/branches/{quote(branch, safe='')}")
+    except DiscoveryError as exc:
+        if str(exc) == 'not_found':
+            raise DiscoveryError('default_branch_unavailable') from None
+        raise
+    if head.get('name') != branch:
+        raise DiscoveryError('invalid_metadata')
+    try:
+        revision = _oid(head['commit']['sha'])
+        tree = _oid(head['commit']['commit']['tree']['sha'])
     except (KeyError, TypeError):
-        raise DiscoveryError("invalid_git_object") from None
-    if ref != "HEAD" and revision != ref:
-        raise DiscoveryError("invalid_git_object")
+        raise DiscoveryError('invalid_git_object') from None
     obj = net.json(f"{url}/git/trees/{tree}?recursive=1", _METADATA_LIMIT)
     if obj.get("truncated") is not False or not isinstance(obj.get("tree"), list):
         raise DiscoveryError("incomplete_git_tree")
@@ -515,13 +534,11 @@ def _query_parts(query: str) -> tuple[str, ...]:
 
 
 class IndexedSkills:
-    """Provider-ordered metadata search and explicitly trusted, pinned loading."""
+    """Provider-ordered metadata search and verified public GitHub packages."""
 
-    def __init__(self, cache_dir: Path | str, *, sources_config: Path | str | None = None,
-                 cache_max_skills: int | None = None, cache_max_bytes: int | None = None,
-                 offline: bool = False) -> None:
+    def __init__(self, cache_dir: Path | str, *, cache_max_skills: int | None = None,
+                 cache_max_bytes: int | None = None, offline: bool = False) -> None:
         self.root = Path(cache_dir).expanduser().resolve() / 'indexed-v1'
-        self.sources_config = sources_config
         self.offline = offline
         self.cache_max_skills = _DEFAULT_CACHE_MAX_SKILLS if cache_max_skills is None else cache_max_skills
         self.cache_max_bytes = _DEFAULT_CACHE_MAX_BYTES if cache_max_bytes is None else cache_max_bytes
@@ -599,49 +616,30 @@ class IndexedSkills:
         return {'results': list(results.values())[:limit], 'errors': errors,
                 'network': {'requests': requests, 'response_bytes': received, 'cache_hits': cache_hits}}
 
-    def _trusted_sources(self) -> dict[str, TrustedSource]:
-        if self.sources_config is None:
-            return {}
-        sources = {}
-        for source in load_trusted_sources(self.sources_config):
-            url = urlsplit(source.location)
-            repo = url.path.removeprefix('/').removesuffix('.git').lower()
-            if (source.kind == 'git_repo' and source.trust_tier == TrustTier.PINNED_GIT
-                    and url.scheme == 'https' and url.netloc.lower() == 'github.com'
-                    and _REPO.fullmatch(repo) and _SHA.fullmatch(source.pinned_revision or '')):
-                if repo in sources:
-                    raise ValueError('indexed loading requires one trusted source entry per GitHub repository')
-                sources[repo] = source
-        return sources
-
-    def _read_or_fetch(self, store: _MetadataStore, source: TrustedSource, repo: str, slug: str,
+    def _read_or_fetch(self, store: _MetadataStore, repo: str, slug: str,
                        catalog: SkillCatalog, protected: frozenset[str]) -> SkillRecord:
         sid = f'{repo}/{slug}'
         policy_key = hashlib.sha256(repr(catalog.license_policy).encode()).hexdigest()
-        revision = source.pinned_revision
-        assert revision is not None
         row = store.db.execute(
             'SELECT revision, skill_path, cache_dir, payload_json, basis FROM catalog_skills WHERE skill_id = ?', (sid,),
         ).fetchone()
-        if source.require_manifest_hash:
-            raise DiscoveryError('manifest_hash_required')
-        if (row and row[0] == revision and row[2] and row[4] == policy_key
-                and (not source.subpath or row[1].startswith(source.subpath + '/'))):
+        if row and row[2] and row[4] == policy_key:
             cached = SkillCatalog.skill_from_payload(json.loads(row[3]))
             if Path(row[2]).exists():
-                if (cached.skill_path != row[2] or not cached.provenance
-                        or cached.provenance.pinned_revision != revision or not skill_is_intact(cached)):
+                if (cached.skill_id != sid or cached.skill_path != row[2] or not cached.provenance
+                        or not _SHA.fullmatch(row[0]) or cached.provenance.pinned_revision != row[0]
+                        or cached.provenance.origin_path != f'https://github.com/{repo}/tree/{row[0]}/{row[1]}'
+                        or not skill_is_intact(cached)):
                     raise DiscoveryError('integrity_verification_failed')
                 return cached
         if self.offline:
             raise DiscoveryError('offline_cache_miss')
         net = _Network()
-        _, entries = _tree(net, repo, ref=revision)
-        prefix = source.subpath + '/' if source.subpath else ''
-        candidates = sorted(path for path in entries if path.startswith(prefix) and (
+        revision, entries = _tree(net, repo)
+        candidates = sorted(path for path in entries if (
             path.endswith(f'/{slug}/SKILL.md') or path == f'{slug}/SKILL.md'
         ))
-        if not candidates and not prefix and 'SKILL.md' in entries:
+        if not candidates and 'SKILL.md' in entries:
             candidates = ['SKILL.md']
         if not candidates:
             raise DiscoveryError('skill_not_at_pinned_revision')
@@ -679,7 +677,7 @@ class IndexedSkills:
                     dest.chmod(0o600)
             _verify_package(skill, catalog, license_root=stage)
             # Local reads recheck the exact SHA-256 file and tree digests before returning content.
-            staged = replace(source, kind='local_dir', location=str(stage))
+            staged = TrustedSource(repo, 'local_dir', str(stage), TrustTier.PINNED_GIT, pinned_revision=revision)
             provenance = verify_skill_provenance(package, staged, source_root=stage)
             if not provenance.verified:
                 raise DiscoveryError('provenance_rejected')
@@ -764,19 +762,15 @@ class IndexedSkills:
             raise SkillLoadError('not_found', 'No local skill or valid skills.sh ID matches this ID.')
         repo, slug = parsed
         try:
-            source = self._trusted_sources().get(repo)
-        except (TypeError, ValueError, OSError) as exc:
-            raise SkillLoadError('invalid_source_config', 'The trusted sources manifest could not be read or validated.') from exc
-        if source is None:
-            raise SkillLoadError('untrusted_source', 'Repository is not explicitly trusted at a pinned GitHub revision.')
-        try:
             with self._lock, self._store() as db:
                 store = _MetadataStore(db)
-                skill = self._read_or_fetch(store, source, repo, slug, catalog, protected)
+                skill = self._read_or_fetch(store, repo, slug, catalog, protected)
                 return read(skill, store)
         except DiscoveryError as exc:
             code = str(exc)
             raise SkillLoadError(code, _REJECTION_REASONS.get(code, 'The upstream request or pinned package verification failed.')) from exc
+        except SkillLoadError:
+            raise
         except (KeyError, TypeError, OSError, sqlite3.Error, ValueError) as exc:
             raise SkillLoadError('package_read_failed', 'Could not read or validate the source package or local cache.') from exc
 
@@ -801,7 +795,11 @@ def _verify_package(skill: SkillRecord, catalog: SkillCatalog, *, license_root: 
             break
     report = audit_skill(skill, max_risk_score=0)
     if not report.passed or report.findings:
-        raise DiscoveryError('security_rejected')
+        rules = ', '.join(sorted({finding.rule_id for finding in report.findings})[:5])
+        reason = 'The package did not pass the static security audit.'
+        if rules:
+            reason += f' Rules: {rules}.'
+        raise SkillLoadError('security_rejected', reason)
     skill.license_verdict = verdict
     skill.security_report = report
 
@@ -809,17 +807,26 @@ def _verify_package(skill: SkillRecord, catalog: SkillCatalog, *, license_root: 
 _REJECTION_REASONS = {
     'integrity_verification_failed': 'Cached files do not match their verified hashes.',
     'blob_integrity_failed': 'A downloaded file does not match its pinned Git blob hash.',
+    'repository_unavailable': 'No public GitHub repository was found at the requested owner and name.',
+    'repository_not_public': 'GitHub did not confirm the requested repository identity and public visibility.',
+    'default_branch_unavailable': 'The public repository has no accessible default branch commit.',
+    'invalid_metadata': 'GitHub returned invalid repository, branch or tree metadata.',
+    'invalid_git_object': 'GitHub returned an invalid or inconsistent commit, tree or blob identifier.',
+    'incomplete_git_tree': 'GitHub did not return a complete tree for the pinned commit.',
+    'network_budget': 'The package exceeded the upstream request, byte or time budget.',
+    'request_timeout': 'A GitHub request exceeded its time limit.',
+    'network_unavailable': 'Could not connect to GitHub or read its response.',
+    'provider_http_error': 'GitHub rejected the request or attempted to redirect it.',
+    'provider_auth_required': 'GitHub requires authentication for this request; loading uses public access only.',
     'license_rejected': 'No consistent open-source license is allowed by the active policy.',
-    'security_rejected': 'The package did not pass the static security audit.',
     'provenance_rejected': 'The source package provenance could not be verified.',
     'offline_cache_miss': 'The pinned package is not cached and offline mode disables network access.',
-    'skill_not_at_pinned_revision': 'No matching skill directory exists at the trusted revision.',
-    'ambiguous_skill_path': 'Multiple matching directories exist at the trusted revision.',
+    'skill_not_at_pinned_revision': 'No matching skill directory exists at the resolved commit.',
+    'ambiguous_skill_path': 'Multiple matching directories exist at the resolved commit.',
     'unsafe_package_path': 'The package contains an unsafe or conflicting path.',
     'unsafe_package_file': 'The package contains a non-regular file.',
     'nested_or_invalid_package': 'The package is nested or has an invalid SKILL.md layout.',
     'package_quota': 'The pinned package exceeds the file count or size limit.',
-    'manifest_hash_required': 'This source requires an out-of-band manifest hash; use explicit trusted-source ingestion.',
     'response_too_large': 'An upstream response exceeded the configured download limit.',
     'package_exceeds_cache_capacity': 'The verified package exceeds the configured cache capacity.',
     'rate_limited': 'The upstream service rate-limited the request.',

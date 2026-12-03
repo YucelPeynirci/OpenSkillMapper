@@ -8,10 +8,10 @@ OpenSkillMapper shares a standard-library core between its MCP `stdio` / Streama
 
 ## Load path
 
-1. Resolve the exact ID against the local catalog or the public `owner/repo/skill` namespace. Remote IDs require a matching pinned GitHub entry in the administrator's sources manifest; the provider does not select a source revision or grant trust.
-2. Check the LFU cache for that ID, trusted pin, scope, and license policy. Recheck cached bytes against their verified inventory. A damaged package fails closed rather than silently redownloading over modified content.
-3. On a miss, fetch the pinned tree and identify a unique directory by skill slug under the configured scope (or a matching root `SKILL.md`). Fetch the bounded file set using GitHub blob IDs; verify Git blob hashes, license evidence, static security and exact SHA-256 provenance. Oversized or ambiguous packages are rejected, not partially admitted.
-4. Commit verified bytes and metadata to the LFU cache. Usage counts advance only after a successful batch return item; tie-break on the oldest access, then stable order. Pending members of a single batch are protected from eviction until it finishes. Evicted rows retain metadata and usage history; requested bytes are fetched again at the configured pin.
+1. Resolve the exact ID against the local catalog or the public `owner/repo/skill` namespace. Rank and installs do not grant trust, and no repository allowlist is used for remote loads.
+2. Check the existing LFU cache for the exact ID and license policy. Recheck cached bytes against their verified inventory and return the recorded commit without network access. A modified cached package fails closed instead of being silently overwritten.
+3. On a miss, confirm the requested GitHub repository is public, resolve the current default-branch commit, and use its Git tree SHA for a bounded metadata listing. Find a unique directory by skill slug (or a matching root `SKILL.md`). Download only package files and applicable ancestor licenses by immutable Git blob ID; verify Git blob hashes, license evidence, static security and exact SHA-256 provenance. Oversized or ambiguous packages are rejected, not partially admitted.
+4. Commit verified bytes and metadata to the LFU cache. Usage counts advance only after a successful batch return item; tie-break on oldest access, then stable order. Pending members of a single batch are protected from eviction until it finishes. Evicted rows keep metadata and usage history; a later miss resolves the default branch again.
 5. Return the unchanged UTF-8 `SKILL.md`, hashes, and supporting-file inventory, or an item-specific code and explanation. Paginated supporting file reads use the same verification boundary.
 
 ## Modules and persistence

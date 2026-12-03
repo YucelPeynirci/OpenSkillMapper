@@ -82,7 +82,7 @@ Between Round 3 and Round 4, `get_skills` was updated to resolve valid `skill_id
 
 ## Campaign 3 (v0.5.0): 175-Skill Verified Catalog, Retrieval Baselines & `claude-haiku-5-5` Round 5
 
-In v0.5.0, the verified trusted catalog was expanded from 63 skills (2 sources) to **175 verified skills across 10 pinned open-source repositories** (`catalog/trusted-sources.json`, Apache-2.0 / MIT only, 0.0 average risk score). Query-max BM25 self-normalization and RRF were removed in favor of absolute-calibrated BM25 + TF-IDF scoring, no-skill abstention, duplicate-name and marginal-coverage suppression, and selective markdown section loading.
+In v0.5.0, the verified trusted catalog was expanded from 63 skills (2 sources) to **175 verified skills across 10 pinned open-source repositories** (Apache-2.0 / MIT only, 0.0 average risk score; see the [historical source manifest](https://github.com/YucelPeynirci/OpenSkillMapper/blob/5b9f58b/catalog/trusted-sources.json)). Query-max BM25 self-normalization and RRF were removed in favor of absolute-calibrated BM25 + TF-IDF scoring, no-skill abstention, duplicate-name and marginal-coverage suppression, and selective markdown section loading.
 
 ### Retrieval & Abstention vs Simple Baselines (175 skills, 40 queries: 28 positive + 12 negative)
 
