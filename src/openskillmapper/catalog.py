@@ -688,13 +688,16 @@ class SkillCatalog:
                     entry["supporting_files_count"] = len(other_sf)
             loaded_skills.append(entry)
 
-        return {
+        payload: dict[str, Any] = {
             "query": query,
             "token_budget": token_budget,
             "total_tokens": loaded_chars_total // 4,
             "coverage_ratio": round(plan.coverage_ratio, 4),
             "loaded_skills": loaded_skills,
         }
+        if plan.uncovered_facets:
+            payload["uncovered_facets"] = list(plan.uncovered_facets)
+        return payload
 
     def stats(self) -> dict[str, Any]:
         """Return summary statistics for the verified catalog."""

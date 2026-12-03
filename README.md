@@ -134,22 +134,34 @@ disable online discovery. Two config schemas are supported:
 - `openskillmapper.discovery/v1` (see `examples/discovery.json`): explicit
   `repositories` allowlist with `strict_topics` privacy and GitHub API retrieval.
 
-Only a query-only load with insufficient verified local coverage can start an
-online lookup. In `strict_topics` mode it shares only configured `public_topics`
-tokens; in opt-in `sanitized_terms` mode it may extract up to two words from
-the query after heuristic filtering. This is NOT a confidentiality guarantee:
-private names or secrets expressed as ordinary words can pass the filter.
-Use `strict_topics` for confidential workloads. Providers can observe the
-transmitted terms, requested public package paths, client IP and timing.
-Searches and package fetches use direct HTTPS without redirects or proxies.
+Only a query-only load with insufficient verified local coverage (no loaded
+skills or uncovered task facets, `coverage_ratio < 1.0`) can start an online
+lookup. Complex multi-part queries are split into distinct task facets so
+missing capabilities can be discovered and composed independently. In
+`strict_topics` mode it shares only configured `public_topics` tokens; in
+opt-in `sanitized_terms` mode it may extract up to four sanitized words across
+uncovered facets after heuristic filtering (preserving known technical
+terms/acronyms while filtering private CamelCase identifiers). This is NOT a
+confidentiality guarantee: private names or secrets expressed as ordinary words
+can pass the filter. Use `strict_topics` for confidential workloads. Providers
+can observe the transmitted terms, requested public package paths, client IP
+and timing. Searches and package fetches use direct HTTPS without redirects or
+proxies.
 
-To avoid unauthenticated GitHub REST API rate limits, v2 prefers `skills.sh`
-search and `git_archive` (`git ls-remote` + pinned `codeload.github.com` zip)
-before falling back to `raw.githubusercontent.com` or `api.github.com`. HTTP
-metadata responses are cached persistently in SQLite with `ETag` / `Last-Modified`
-conditional revalidation (`304 Not Modified`) and in-session request deduplication.
-When a provider returns HTTP 429 or a GitHub rate-limit 403, a bounded cooldown
-prevents excessive retries without degrading local retrieval.
+To avoid unauthenticated GitHub REST API rate limits and large repository
+downloads, v2 prefers `skills.sh` search (falling back to `github` when
+configured) and, when `raw` is enabled and candidate skill slugs are known,
+selectively fetches the target `SKILL.md` and `LICENSE` files via
+`raw.githubusercontent.com` (`skills/`, `.agents/skills/`, `.claude/skills/`
+layouts) before falling back to `git_archive` (`git ls-remote` + pinned
+`codeload.github.com` zip with early `Content-Length` rejection) or
+`api.github.com`. If a candidate repository or retrieval method fails license,
+security, or size gates, discovery continues to alternative candidates and
+methods rather than stopping early. HTTP metadata responses are cached
+persistently in SQLite with `ETag` / `Last-Modified` conditional revalidation
+(`304 Not Modified`) and in-session request deduplication. When a provider
+returns HTTP 429 or a GitHub rate-limit 403, a bounded cooldown prevents
+excessive retries without degrading local retrieval.
 
 The `raw` method retrieves selected SKILL.md and license files, not a complete
 package tree; it cannot establish that omitted supporting files or nested license

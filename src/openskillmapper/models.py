@@ -320,9 +320,10 @@ class CompositionPlan:
     token_budget: int = 4000
     coverage_ratio: float = 0.0
     rationale: tuple[str, ...] = ()
+    uncovered_facets: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "query": self.query,
             "facets": list(self.facets),
             "selected": [m.to_dict() for m in self.selected],
@@ -333,3 +334,6 @@ class CompositionPlan:
             "coverage_ratio": round(self.coverage_ratio, 4),
             "rationale": list(self.rationale),
         }
+        if self.uncovered_facets:
+            data["uncovered_facets"] = list(self.uncovered_facets)
+        return data

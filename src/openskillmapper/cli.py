@@ -172,7 +172,7 @@ def _cmd_load(args: argparse.Namespace) -> int:
     payload = local.discover_and_load(args.query, **options)
     if (discovery and args.max_skills > 0 and args.token_budget >= 100
             and (not payload["loaded_skills"] or payload["coverage_ratio"] < 1)):
-        status = discovery.expand(args.query)
+        status = discovery.expand(args.query, missing_facets=payload.get("uncovered_facets"))
         updated = discovery.local_view(catalog)
         if updated is not local:
             payload = updated.discover_and_load(args.query, **options)
