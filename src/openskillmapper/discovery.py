@@ -770,6 +770,7 @@ def _files(entries: dict, skill: str, *, require_oid: bool = True) -> list[tuple
         total = 0
         fits = True
         for path in sorted(selected):
+            _path(path)
             if path.lower() in seen:
                 raise DiscoveryError("unsafe_package_path")
             seen.add(path.lower())
@@ -792,6 +793,8 @@ def _files(entries: dict, skill: str, *, require_oid: bool = True) -> list[tuple
     # Selective fallback: always require valid SKILL.md + license files within quota,
     # and include small supporting files up to the same strict 16-file / 768 KiB caps.
     mandatory = [skill] + sorted(p for p in license_paths if p != skill)
+    if len(mandatory) > 16:
+        raise DiscoveryError("package_quota")
     files = []
     seen_sel: set[str] = set()
     total = 0
@@ -934,6 +937,17 @@ class OnlineDiscovery(SnapshotView):
         retrieval: str,
         basis: str,
     ) -> bool:
+        # Enforce package bounds and safe paths at the write boundary as well.
+        if len(file_payloads) > 16 or sum(len(data) for _, data in file_payloads) > _PACKAGE_BYTES:
+            raise DiscoveryError("package_quota")
+        seen_paths: set[str] = set()
+        for path, data in file_payloads:
+            _path(path)
+            if path.lower() in seen_paths:
+                raise DiscoveryError("unsafe_package_path")
+            seen_paths.add(path.lower())
+            if len(data) > _FILE_LIMIT:
+                raise DiscoveryError("package_quota")
         identity = hashlib.sha256(f"{repo}/{skill}".encode()).hexdigest()[:32]
         snapshot = self._snapshots / f"{identity}.sqlite"
         if snapshot.exists():

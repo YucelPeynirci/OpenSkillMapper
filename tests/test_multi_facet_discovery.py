@@ -347,3 +347,16 @@ def test_failed_discovery_does_not_block_subsequent_retry_for_uncovered_facet(tm
     assert second["status"] == "updated"
     cat = online.local_view(SkillCatalog())
     assert any(s.name == "visual-inspector" for s in cat.skills)
+
+
+def test_selective_package_preserves_path_and_mandatory_file_limits():
+    def row():
+        return {"type": "blob", "mode": "100644", "size": 10}
+    with pytest.raises(DiscoveryError, match="unsafe_package_path"):
+        discovery._files({"SKILL.md": row(), "../outside.md": row()},
+                         "SKILL.md", require_oid=False)
+    entries = {"SKILL.md": row()}
+    for i in range(16):
+        entries[f"references/sub{i}/LICENSE"] = row()
+    with pytest.raises(DiscoveryError, match="package_quota"):
+        discovery._files(entries, "SKILL.md", require_oid=False)
