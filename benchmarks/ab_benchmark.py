@@ -44,9 +44,10 @@ from ab_tasks import BenchmarkTask, HAIKU_SUITE_TASK_IDS, TASKS, get_task  # noq
 
 PROMPT_MODES = ("autonomous", "instructed")
 INSTRUCTED_SUFFIX = (
-    "\n\nWorkflow note: Before creating deliverables, check whether an external skill-lookup "
-    "MCP tool (such as `get_skills`) is available in your tool list. If available, call it "
-    "once with a concise summary of this task to retrieve verified guidelines and apply them."
+    "\n\nWorkflow note: Before creating deliverables, check whether external skill-lookup "
+    "MCP tools (`search_skills` and `load_skills`) are available in your tool list. If available, "
+    "call `search_skills` with concise comma-separated keywords, then call `load_skills` with the "
+    "selected skill_ids to retrieve verified guidelines and apply them."
 )
 
 
@@ -148,7 +149,7 @@ def summarize_mcp_log(log_path: Path) -> dict[str, Any]:
     loaded_skill_ids: list[str] = []
     for c in calls:
         tname = c.get("tool")
-        if tname in ("get_skills", "load_skill", "load_skill_file", "discover_and_load") or (
+        if tname in ("load_skills", "get_skills", "load_skill", "load_skill_file", "discover_and_load") or (
             tname == "compose_skills" and (c.get("args_summary") or {}).get("include_content")
         ):
             for sid in c.get("returned_skill_ids", []):

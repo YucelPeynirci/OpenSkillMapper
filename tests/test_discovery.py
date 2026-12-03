@@ -21,9 +21,17 @@ QUERY = "watercolor glazing painting"
 GUIDE = b"---\nname: watercolor-glazing\ndescription: Watercolor glazing painting technique.\nlicense: MIT\n---\n# Watercolor glazing\nLet each thin wash dry.\n"
 
 
-def load(server, query=QUERY, **options):
+def search(server, query=QUERY, **options):
     response = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-        "name": "get_skills", "arguments": {"query": query, **options},
+        "name": "search_skills", "arguments": {"query": query, **options},
+    }})["result"]
+    assert not response["isError"], response
+    return json.loads(response["content"][0]["text"])
+
+
+def load_ids(server, skill_ids, **options):
+    response = server.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "load_skills", "arguments": {"skill_ids": skill_ids, **options},
     }})["result"]
     assert not response["isError"], response
     return json.loads(response["content"][0]["text"])
@@ -78,29 +86,31 @@ def test_local_first_selective_admission_and_warm_cache(upstream):
     config, cache, calls, _ = upstream
     base = SkillCatalog()
     server = MCPServer(base, discovery_config=config, cache_dir=cache)
-    assert not load(server, "private customer identifier")["loaded_skills"]
-    assert not load(server, token_budget=99)["loaded_skills"]
+    assert not search(server, "private customer identifier")["results"]
     assert not calls
-    cold = load(server, QUERY + " project-secret", token_budget=120)
+    cold = search(server, QUERY + " project-secret")
     assert cold["discovery"]["status"] == "updated", cold
     assert cold["discovery"]["requests"] == len(calls) == 5
-    assert 0 < cold["total_tokens"] <= 120
-    assert [skill["name"] for skill in cold["loaded_skills"]] == ["watercolor-glazing"]
+    assert [skill["name"] for skill in cold["results"]] == ["watercolor-glazing"]
+    assert "content" not in cold["results"][0]
     assert all("project-secret" not in url and "unapproved" not in url for url in calls)
     assert not base.skills
+    loaded_cold = load_ids(server, [cold["results"][0]["skill_id"]], token_budget=120)
+    assert 0 < loaded_cold["total_tokens"] <= 120
+    assert [skill["name"] for skill in loaded_cold["loaded_skills"]] == ["watercolor-glazing"]
     reopened = MCPServer(SkillCatalog(), discovery_config=config, cache_dir=cache)
     calls.clear()
-    warm = load(reopened)
+    warm = search(reopened)
     assert warm["unmatched_queries"] == [] and "discovery" not in warm and not calls
-    assert not load(reopened, "watercolor mortgage amortization calculator")["loaded_skills"]
+    assert not search(reopened, "watercolor mortgage amortization calculator")["results"]
     assert not calls
     skill, = reopened.catalog.skills
     assert skill.provenance is not None
     assert skill.provenance.pinned_revision == PIN
-    assert load(reopened, skill_ids=[skill.skill_id])["loaded_skills"]
+    assert load_ids(reopened, [skill.skill_id])["loaded_skills"]
     (discovery.Path(skill.skill_path) / "SKILL.md").write_text("tampered")
-    result = load(reopened)
-    assert not result["loaded_skills"] and not calls
+    result = search(reopened)
+    assert not result["results"] and not calls
     assert result["discovery"]["status"] == "cached_attempt"
 
 
@@ -115,8 +125,8 @@ def test_rejected_packages_are_never_published(upstream, patch, reason):
     config, cache, _, fixture = upstream
     fixture.update(patch)
     server = MCPServer(SkillCatalog(), discovery_config=config, cache_dir=cache)
-    result = load(server)
-    assert not result["loaded_skills"]
+    result = search(server)
+    assert not result["results"]
     assert reason in result["discovery"]["reasons"]
     assert not list(cache.rglob(".catalogs/*.sqlite"))
 
@@ -124,12 +134,12 @@ def test_rejected_packages_are_never_published(upstream, patch, reason):
 def test_cache_respects_base_license_policy(upstream):
     config, cache, calls, _ = upstream
     first = MCPServer(SkillCatalog(), discovery_config=config, cache_dir=cache)
-    assert load(first)["loaded_skills"]
+    assert search(first)["results"]
     stricter = SkillCatalog(license_policy=LicensePolicy(explicit_deny=("MIT",)))
     calls.clear()
     second = MCPServer(stricter, discovery_config=config, cache_dir=cache)
-    result = load(second)
-    assert not result["loaded_skills"] and calls
+    result = search(second)
+    assert not result["results"] and calls
     assert "package:license_rejected" in result["discovery"]["reasons"]
 
 

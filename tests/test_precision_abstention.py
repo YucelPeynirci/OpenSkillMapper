@@ -37,28 +37,34 @@ def test_no_skill_abstention_returns_empty_on_irrelevant_queries(tmp_path: Path)
         "Implement a thread-safe LRU cache in Rust using only the standard library",
         "Write a short haiku about autumn rain on cedar trees",
     ]:
-        pack = cat.discover_and_load(neg_query)
-        assert pack["loaded_skills"] == [], f"Expected abstention for {neg_query!r}, got {pack['loaded_skills']}"
-        assert pack["total_tokens"] == 0
+        res = cat.search_skills(neg_query)
+        assert res["results"] == [], f"Expected abstention for {neg_query!r}, got {res['results']}"
+        assert res["unmatched_queries"] == [neg_query]
 
 
-def test_duplicate_skill_name_across_sources_is_suppressed(tmp_path: Path) -> None:
+def test_identical_mirrored_skill_is_deduplicated_while_distinct_sources_remain_selectable(tmp_path: Path) -> None:
     src_a = tmp_path / "src_a"
     src_b = tmp_path / "src_b"
+    src_c = tmp_path / "src_c"
+    # Identical mirror in src_a and src_b -> deduplicated by content_sha256
     _write_skill(src_a, "pdf", "Extract PDF tables and fill interactive PDF form fields.", "# PDF A\nPrimary PDF workflow.")
-    _write_skill(src_b, "pdf", "Process PDF documents, forms, and tables locally.", "# PDF B\nAlternative PDF workflow.")
-    _write_skill(src_a, "postgres", "Tune PostgreSQL queries and indexes.", "# Postgres\nUse B-tree indexes.")
+    _write_skill(src_b, "pdf", "Extract PDF tables and fill interactive PDF form fields.", "# PDF A\nPrimary PDF workflow.")
+    # Distinct alternative in src_c -> kept so the calling agent can choose by source/description
+    _write_skill(src_c, "pdf", "Process PDF documents, forms, and tables locally.", "# PDF C\nAlternative PDF workflow.")
 
     cat = SkillCatalog()
     cat.ingest_source(TrustedSource("a", "local_dir", str(src_a), TrustTier.VERIFIED_LOCAL), prefix_ids=True)
     cat.ingest_source(TrustedSource("b", "local_dir", str(src_b), TrustTier.VERIFIED_LOCAL), prefix_ids=True)
+    cat.ingest_source(TrustedSource("c", "local_dir", str(src_c), TrustTier.VERIFIED_LOCAL), prefix_ids=True)
 
-    plan = cat.compose("pdf tables, pdf form fields", max_skills=3)
-    names = [m.skill.name for m in plan.selected]
-    assert names.count("pdf") == 1
+    res = cat.search_skills("pdf tables, pdf form fields", limit=5)
+    ids = [r["skill_id"] for r in res["results"]]
+    assert len(ids) == 2
+    assert "c:pdf" in ids
+    assert ("a:pdf" in ids) ^ ("b:pdf" in ids)
 
 
-def test_selective_section_loading_strips_frontmatter_and_picks_relevant_sections(tmp_path: Path) -> None:
+def test_load_skills_preserves_original_content_and_reports_skipped_budget(tmp_path: Path) -> None:
     root = tmp_path / "skills"
     filler = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. " * 35
     long_body = (
@@ -79,14 +85,19 @@ def test_selective_section_loading_strips_frontmatter_and_picks_relevant_section
     cat = SkillCatalog()
     cat.ingest_source(TrustedSource("local", "local_dir", str(root), TrustTier.VERIFIED_LOCAL), prefix_ids=True)
 
-    pack = cat.discover_and_load("Build a WebSocket Durable Objects room with SQLite", token_budget=600)
-    assert len(pack["loaded_skills"]) == 1
-    loaded = pack["loaded_skills"][0]
-    content = loaded["content"]
-    assert not content.startswith("---")
-    assert "Core overview" in content
+    # When token_budget is too small, load_skills never silently truncates; it reports skipped_budget.
+    too_small = cat.load_skills(["local:durable-objects"], token_budget=200)
+    assert too_small["loaded_skills"] == []
+    assert len(too_small["skipped_budget"]) == 1
+    assert too_small["skipped_budget"][0]["skill_id"] == "local:durable-objects"
+    assert too_small["total_tokens"] == 0
+
+    # Without budget (or with sufficient budget), full original SKILL.md is returned verbatim.
+    full = cat.load_skills(["local:durable-objects"])
+    assert len(full["loaded_skills"]) == 1
+    content = full["loaded_skills"][0]["content"]
+    assert content.startswith("---")
+    assert "## Legacy XML Routing" in content
     assert "## WebSocket Durable Objects" in content
-    assert "hibernation APIs" in content
-    assert loaded.get("truncated") is True
-    assert "omitted to fit token budget" in content
-    assert len(content) <= 2400
+    assert "## Appendix History" in content
+    assert "omitted to fit token budget" not in content

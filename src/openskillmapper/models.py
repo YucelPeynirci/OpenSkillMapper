@@ -307,29 +307,3 @@ class MatchResult:
         if self.matched_queries:
             data["matched_queries"] = list(self.matched_queries)
         return data
-
-
-@dataclass(frozen=True)
-class CompositionPlan:
-    """A compatible, deduplicated, token-budgeted set of skills for keyword queries."""
-
-    query: str
-    queries: tuple[str, ...]
-    selected: tuple[MatchResult, ...]
-    unmatched_queries: tuple[str, ...] = ()
-    excluded_conflicts: tuple[dict[str, str], ...] = ()
-    excluded_budget: tuple[str, ...] = ()
-    total_tokens: int = 0
-    token_budget: int = 4000
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "query": self.query,
-            "queries": list(self.queries),
-            "selected": [m.to_dict() for m in self.selected],
-            "unmatched_queries": list(self.unmatched_queries),
-            "excluded_conflicts": list(self.excluded_conflicts),
-            "excluded_budget": list(self.excluded_budget),
-            "total_tokens": self.total_tokens,
-            "token_budget": self.token_budget,
-        }

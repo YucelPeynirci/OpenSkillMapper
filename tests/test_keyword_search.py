@@ -45,10 +45,21 @@ def _catalog(tmp_path: Path, specs=SPECS) -> SkillCatalog:
     return cat
 
 
-def _mcp_get_skills(server: MCPServer, query: str, **kwargs) -> dict:
+def _mcp_search_skills(server: MCPServer, query: str, **kwargs) -> dict:
     resp = server.handle_request({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "get_skills", "arguments": {"query": query, **kwargs}},
+        "params": {"name": "search_skills", "arguments": {"query": query, **kwargs}},
+    })
+    assert resp is not None
+    result = resp["result"]
+    assert not result["isError"], result
+    return json.loads(result["content"][0]["text"])
+
+
+def _mcp_load_skills(server: MCPServer, skill_ids: list[str], **kwargs) -> dict:
+    resp = server.handle_request({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "load_skills", "arguments": {"skill_ids": skill_ids, **kwargs}},
     })
     assert resp is not None
     result = resp["result"]
@@ -65,50 +76,57 @@ def test_parse_queries_splits_dedupes_and_caps() -> None:
 
 def test_comma_expressions_are_independent_and_unmatched_are_reported(tmp_path: Path) -> None:
     cat = _catalog(tmp_path)
-    plan = cat.compose("postgresql, security audit, kubernetes helm")
-    assert {m.skill.name for m in plan.selected} == {"postgres-tuning", "security-audit"}
-    assert plan.unmatched_queries == ("kubernetes helm",)
-    by_name = {m.skill.name: m for m in plan.selected}
-    assert by_name["postgres-tuning"].matched_queries == ("postgresql",)
-    assert by_name["security-audit"].matched_queries == ("security audit",)
-
-    payload = cat.discover_and_load("postgresql, security audit, kubernetes helm")
-    assert payload["unmatched_queries"] == ["kubernetes helm"]
-    assert payload["queries"] == ["postgresql", "security audit", "kubernetes helm"]
+    res = cat.search_skills("postgresql, security audit, kubernetes helm")
+    assert {r["name"] for r in res["results"]} == {"postgres-tuning", "security-audit"}
+    assert res["unmatched_queries"] == ["kubernetes helm"]
+    assert res["queries"] == ["postgresql", "security audit", "kubernetes helm"]
+    by_name = {r["name"]: r for r in res["results"]}
+    assert by_name["postgres-tuning"]["matched_queries"] == ["postgresql"]
+    assert by_name["security-audit"]["matched_queries"] == ["security audit"]
+    # Metadata-only: never loads SKILL.md bodies in search_skills
+    for r in res["results"]:
+        assert "content" not in r
+        assert r["token_estimate"] > 0
+        assert r["source"] == "local"
+        assert r["license"] == "MIT"
 
 
 def test_duplicate_hits_across_expressions_are_merged(tmp_path: Path) -> None:
     cat = _catalog(tmp_path)
-    plan = cat.compose("postgresql, sql indexes")
-    assert [m.skill.name for m in plan.selected] == ["postgres-tuning"]
-    assert plan.selected[0].matched_queries == ("postgresql", "sql indexes")
-    assert plan.unmatched_queries == ()
+    res = cat.search_skills("postgresql, sql indexes")
+    assert [r["name"] for r in res["results"]] == ["postgres-tuning"]
+    assert res["results"][0]["matched_queries"] == ["postgresql", "sql indexes"]
+    assert res["unmatched_queries"] == []
 
 
 def test_generic_words_and_unrelated_domains_return_nothing(tmp_path: Path) -> None:
     cat = _catalog(tmp_path)
     for q in ("ios development", "ios app development", "kubernetes", "mortgage amortization"):
-        plan = cat.compose(q)
-        assert plan.selected == (), q
-        assert plan.unmatched_queries == (q,)
-    assert [m.skill.name for m in cat.compose("cloudflare workers development").selected] == ["workers-development"]
-    assert [m.skill.name for m in cat.compose("sourdough baking").selected] == ["sourdough-baking"]
-    assert [m.skill.name for m in cat.compose("clinical trial protocol").selected] == ["clinical-trial-protocol"]
+        res = cat.search_skills(q)
+        assert res["results"] == [], q
+        assert res["unmatched_queries"] == [q]
+    assert [r["name"] for r in cat.search_skills("cloudflare workers development")["results"]] == ["workers-development"]
+    assert [r["name"] for r in cat.search_skills("sourdough baking")["results"]] == ["sourdough-baking"]
+    assert [r["name"] for r in cat.search_skills("clinical trial protocol")["results"]] == ["clinical-trial-protocol"]
 
 
 def test_no_synonym_expansion(tmp_path: Path) -> None:
     cat = _catalog(tmp_path)
     # "db" / "vuln" are not expanded to postgres/security; the calling agent must supply real keywords.
-    assert cat.compose("db").selected == ()
-    assert cat.compose("vuln").selected == ()
+    assert cat.search_skills("db")["results"] == []
+    assert cat.search_skills("vuln")["results"] == []
 
 
-def test_token_budget_is_respected(tmp_path: Path) -> None:
+def test_load_skills_token_budget_skips_without_truncation(tmp_path: Path) -> None:
     cat = _catalog(tmp_path)
-    plan = cat.compose("postgresql, security audit, sourdough", max_skills=3, token_budget=1)
-    assert plan.selected == ()
-    assert len(plan.excluded_budget) == 3
-    assert plan.total_tokens <= plan.token_budget
+    sr = cat.search_skills("postgresql, security audit, sourdough")
+    ids = [r["skill_id"] for r in sr["results"]]
+    assert len(ids) == 3
+    loaded = cat.load_skills(ids, token_budget=1)
+    assert loaded["loaded_skills"] == []
+    assert len(loaded["skipped_budget"]) == 3
+    assert loaded["total_tokens"] == 0
+    assert loaded["token_budget"] == 1
 
 
 def _discovery_cfg(tmp_path: Path) -> Path:
@@ -156,16 +174,18 @@ def test_online_discovery_runs_only_for_unmatched_expressions(tmp_path: Path, mo
     monkeypatch.setattr(discovery._Network, "get", _fake_get("community/backend", "fastapi-backend", fastapi, "fastapi", calls))
 
     server = MCPServer(base, discovery_config=_discovery_cfg(tmp_path), cache_dir=tmp_path / "cache")
-    payload = _mcp_get_skills(server, "postgresql, fastapi")
-    assert {s["name"] for s in payload["loaded_skills"]} == {"postgres-tuning", "fastapi-backend"}
+    payload = _mcp_search_skills(server, "postgresql, fastapi")
+    assert {s["name"] for s in payload["results"]} == {"postgres-tuning", "fastapi-backend"}
     assert payload["unmatched_queries"] == []
     assert "postgresql" not in calls and "fastapi" in calls
+    loaded = _mcp_load_skills(server, [s["skill_id"] for s in payload["results"]])
+    assert {s["name"] for s in loaded["loaded_skills"]} == {"postgres-tuning", "fastapi-backend"}
 
     # Fully matched local queries never go online.
     calls.clear()
     local_only = MCPServer(base, discovery_config=_discovery_cfg(tmp_path), cache_dir=tmp_path / "cache2")
-    res = _mcp_get_skills(local_only, "postgresql")
-    assert [s["name"] for s in res["loaded_skills"]] == ["postgres-tuning"]
+    res = _mcp_search_skills(local_only, "postgresql")
+    assert [s["name"] for s in res["results"]] == ["postgres-tuning"]
     assert not calls and "discovery" not in res
 
 
@@ -183,17 +203,24 @@ def test_online_miss_reports_unmatched_and_never_returns_generic_overlap(tmp_pat
     monkeypatch.setattr(discovery, "_git_ls_remote", lambda net, r, cwd: PIN)
     monkeypatch.setattr(discovery._Network, "get", fake_empty)
     server = MCPServer(base, discovery_config=_discovery_cfg(tmp_path), cache_dir=tmp_path / "cache")
-    res = _mcp_get_skills(server, "ios development")
+    res = _mcp_search_skills(server, "ios development")
     assert calls, "online discovery should run for an unmatched expression"
-    assert res["loaded_skills"] == []
+    assert res["results"] == []
     assert res["unmatched_queries"] == ["ios development"]
     assert "discovery" in res
 
 
-def test_mcp_contract_describes_keyword_queries(tmp_path: Path) -> None:
+def test_mcp_contract_describes_two_stage_keyword_workflow(tmp_path: Path) -> None:
     server = MCPServer(_catalog(tmp_path))
-    tool = next(t for t in server.list_tools() if t["name"] == "get_skills")
-    assert "comma" in tool["description"].lower()
-    assert "unmatched_queries" in tool["description"]
-    assert "comma" in tool["inputSchema"]["properties"]["query"]["description"].lower()
-    assert "comma" in server.server_instructions().lower()
+    tools = {t["name"]: t for t in server.list_tools()}
+    assert set(tools) == {"search_skills", "load_skills", "load_skill_file"}
+    search_tool = tools["search_skills"]
+    assert "comma" in search_tool["description"].lower()
+    assert "token_budget" not in search_tool["inputSchema"]["properties"]
+    assert "comma" in search_tool["inputSchema"]["properties"]["query"]["description"].lower()
+    load_tool = tools["load_skills"]
+    assert "skill_ids" in load_tool["inputSchema"]["required"]
+    assert "token_budget" in load_tool["inputSchema"]["properties"]
+    assert "skipped_budget" in load_tool["description"]
+    assert "search_skills" in server.server_instructions()
+    assert "load_skills" in server.server_instructions()

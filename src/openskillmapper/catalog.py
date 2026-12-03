@@ -1,23 +1,20 @@
-"""SkillCatalog: verified ingestion, SQLite persistence, hybrid search, and composition."""
+"""SkillCatalog: verified ingestion, SQLite persistence, keyword search, and verified batch loading."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import os
-import re
 import sqlite3
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
-from openskillmapper.composer import compose_skills
 from openskillmapper.installer import InstallError, skill_is_intact, verify_skill_files
-from openskillmapper.index import HybridSkillIndex, extract_keywords, tokenize
+from openskillmapper.index import HybridSkillIndex, extract_keywords, parse_queries, tokenize
 from openskillmapper.license_gate import evaluate_license
 from openskillmapper.models import (
-    CompositionPlan,
     LicenseCategory,
     LicensePolicy,
     LicenseVerdict,
@@ -307,25 +304,107 @@ class SkillCatalog:
             min_score=min_score,
         )
 
-    def compose(
+    DEFAULT_SEARCH_LIMIT = 10
+    MAX_SEARCH_LIMIT = 50
+    MAX_LOAD_SKILLS = 20
+
+    def search_skills(
         self,
         query: str,
         *,
-        max_skills: int = 4,
-        token_budget: int = 4000,
+        limit: int = DEFAULT_SEARCH_LIMIT,
         env: RuntimeEnvironment | None = None,
+        categories: Iterable[str] | None = None,
         min_score: float = 0.32,
-        enforce_raw_budget: bool = True,
-    ) -> CompositionPlan:
-        return compose_skills(
-            self._verified_index(),  # type: ignore[arg-type]
-            query,
-            max_skills=max_skills,
-            token_budget=token_budget,
-            env=env,
-            min_score=min_score,
-            enforce_raw_budget=enforce_raw_budget,
-        )
+    ) -> dict[str, Any]:
+        """Search comma-separated keywords/phrases and return deduplicated metadata only.
+
+        Does not load SKILL.md bodies and does not apply a token budget.
+        """
+        capped_limit = max(1, min(self.MAX_SEARCH_LIMIT, int(limit)))
+        queries = parse_queries(query)
+        if not queries:
+            return {
+                "query": query,
+                "queries": [],
+                "results": [],
+                "total_results": 0,
+                "limit": capped_limit,
+                "unmatched_queries": [],
+            }
+
+        vindex = self._verified_index()
+        per_query_hits: list[tuple[str, list[MatchResult]]] = []
+        unmatched: list[str] = []
+        fetch_k = max(capped_limit, 8)
+        for expr in queries:
+            hits = vindex.search(
+                expr,
+                top_k=fetch_k,
+                env=env,
+                categories=categories,
+                min_score=min_score,
+            )
+            if hits:
+                per_query_hits.append((expr, hits))
+            else:
+                unmatched.append(expr)
+
+        # Round-robin interleave across matched expressions; deduplicate by skill_id and identical content hash
+        ordered: list[dict[str, Any]] = []
+        by_id: dict[str, int] = {}
+        by_hash: dict[str, int] = {}
+        max_depth = max((len(hits) for _, hits in per_query_hits), default=0)
+        for depth in range(max_depth):
+            for expr, hits in per_query_hits:
+                if depth >= len(hits):
+                    continue
+                match = hits[depth]
+                skill = match.skill
+                sid = skill.skill_id
+                content_hash = skill.provenance.content_sha256 if skill.provenance else ""
+                existing_idx = by_id.get(sid)
+                if existing_idx is None and content_hash:
+                    existing_idx = by_hash.get(content_hash)
+                if existing_idx is not None:
+                    entry = ordered[existing_idx]
+                    if expr not in entry["matched_queries"]:
+                        entry["matched_queries"].append(expr)
+                    rounded = round(match.score, 4)
+                    if rounded > entry["score"]:
+                        entry["score"] = rounded
+                    continue
+                if len(ordered) >= capped_limit:
+                    continue
+                item: dict[str, Any] = {
+                    "skill_id": sid,
+                    "name": skill.name,
+                    "description": skill.description,
+                    "token_estimate": skill.token_estimate,
+                    "source": skill.provenance.source_id if skill.provenance else "unknown",
+                    "license": skill.license_verdict.spdx_id if skill.license_verdict else "UNKNOWN",
+                    "category": skill.category,
+                    "risk_score": skill.security_report.risk_score if skill.security_report else 100,
+                    "supporting_files": sorted(skill.supporting_files),
+                    "score": round(match.score, 4),
+                    "matched_queries": [expr],
+                }
+                if skill.provenance and skill.provenance.pinned_revision:
+                    item["pinned_revision"] = skill.provenance.pinned_revision
+                idx = len(ordered)
+                by_id[sid] = idx
+                if content_hash:
+                    by_hash[content_hash] = idx
+                ordered.append(item)
+
+        return {
+            "query": query,
+            "queries": list(queries),
+            "results": ordered,
+            "total_results": len(ordered),
+            "limit": capped_limit,
+            "unmatched_queries": unmatched,
+        }
 
     @staticmethod
     def _normalize_skill_relpath(relative_path: str) -> str:
@@ -369,11 +448,11 @@ class SkillCatalog:
         expected_sha256: str,
         *,
         offset: int = 0,
-        max_chars: int = 24_000,
+        max_chars: int | None = 24_000,
     ) -> dict[str, Any]:
         if offset < 0:
             raise ValueError("offset must be >= 0")
-        if max_chars <= 0:
+        if max_chars is not None and max_chars <= 0:
             raise ValueError("max_chars must be > 0")
         parts = rel.split("/")
         target = src_dir.joinpath(*parts)
@@ -388,7 +467,7 @@ class SkillCatalog:
         except UnicodeDecodeError as exc:
             raise ValueError(f"Supporting file is not valid UTF-8 text: {rel}") from exc
         total_chars = len(text)
-        end = min(total_chars, offset + max_chars)
+        end = total_chars if max_chars is None else min(total_chars, offset + max_chars)
         truncated = end < total_chars
         return {
             "file_path": rel,
@@ -412,7 +491,7 @@ class SkillCatalog:
         *,
         include_supporting_files: Iterable[str] | None = None,
         include_body: bool = True,
-        max_chars: int = 32_000,
+        max_chars: int | None = None,
     ) -> dict[str, Any]:
         """Load verified SKILL.md content and supporting file inventory.
 
@@ -493,217 +572,108 @@ class SkillCatalog:
             **entry,
         }
 
-    _TEXT_SUPPORT_EXTS = frozenset({
-        ".md", ".txt", ".json", ".yaml", ".yml", ".toml",
-        ".py", ".js", ".ts", ".css", ".html", ".xml", ".sh", ".svg",
-    })
-    _GENERIC_PATH_TOKENS = frozenset({
-        "md", "txt", "json", "yaml", "yml", "py", "js", "ts", "sh",
-        "theme", "themes", "example", "examples", "reference", "references",
-        "script", "scripts", "doc", "docs", "guide", "guides", "asset", "assets",
-        "file", "files", "skill", "skills", "readme", "index", "template", "templates",
-    })
-
-    _HEADING_RE = re.compile(r"^(#{1,3})\s+(.+)$", re.MULTILINE)
-    _CORE_SECTION_HINTS = frozenset({
-        "overview", "workflow", "quickstart", "quick", "start", "rules",
-        "guidelines", "checklist", "usage", "instructions", "core",
-    })
-
-    @staticmethod
-    def _strip_frontmatter(text: str) -> str:
-        if text.startswith("---"):
-            m = re.match(r"^---\s*\n.*?\n---\s*\n?", text, flags=re.DOTALL)
-            if m:
-                return text[m.end():].lstrip()
-        return text.lstrip()
-
-    @classmethod
-    def _select_relevant_sections(cls, raw_text: str, query: str, max_chars: int) -> tuple[str, bool]:
-        """Return frontmatter-stripped instructions, selecting query-relevant sections when over budget."""
-        body = cls._strip_frontmatter(raw_text)
-        if len(body) <= max_chars:
-            return body, False
-
-        from openskillmapper.index import tokenize
-
-        q_tokens = set(tokenize(query, include_stems=True))
-        matches = list(cls._HEADING_RE.finditer(body))
-        if not matches:
-            return body[:max_chars].rstrip(), True
-
-        # Split into (order_idx, heading, text) blocks; block 0 is intro before first heading
-        blocks: list[tuple[int, str, str]] = []
-        if matches[0].start() > 0:
-            intro = body[: matches[0].start()].strip()
-            if intro:
-                blocks.append((0, "", intro))
-        for i, m in enumerate(matches):
-            start = m.start()
-            end = matches[i + 1].start() if i + 1 < len(matches) else len(body)
-            blocks.append((len(blocks), m.group(2).strip(), body[start:end].strip()))
-
-        if not blocks:
-            return body[:max_chars].rstrip(), True
-
-        # Always keep the opening block (title/intro) up to 30% of max_chars
-        selected_idx: set[int] = {0}
-        intro_cap = max(600, int(max_chars * 0.30))
-        first_text = blocks[0][2]
-        if len(first_text) > intro_cap:
-            blocks[0] = (0, blocks[0][1], first_text[:intro_cap].rstrip())
-        used = len(blocks[0][2])
-
-        # Score remaining sections by query relevance + slight preference for core sections
-        scored: list[tuple[float, int]] = []
-        for idx, heading, text in blocks[1:]:
-            h_toks = set(tokenize(heading, include_stems=True))
-            b_toks = set(tokenize(text[:2000], include_stems=True))
-            score = 3.0 * len(q_tokens & h_toks) + 1.0 * len(q_tokens & b_toks)
-            if h_toks & cls._CORE_SECTION_HINTS:
-                score += 1.5
-            # Gentle tie-breaker favoring earlier sections
-            score += max(0.0, 0.5 - 0.03 * idx)
-            scored.append((score, idx))
-
-        scored.sort(key=lambda x: (-x[0], x[1]))
-        footer_reserve = 96
-        for _sc, idx in scored:
-            blk_text = blocks[idx][2]
-            needed = len(blk_text) + 2
-            if used + needed <= max_chars - footer_reserve:
-                selected_idx.add(idx)
-                used += needed
-
-        chosen_parts = [blocks[i][2] for i in sorted(selected_idx)]
-        omitted = len(blocks) - len(selected_idx)
-        if omitted > 0:
-            chosen_parts.append(f"[... {omitted} lower-relevance section(s) omitted to fit token budget ...]")
-        out = "\n\n".join(chosen_parts)
-        if len(out) > max_chars:
-            out = out[:max_chars].rstrip()
-        return out, True
-
-    @classmethod
-    def _match_supporting_files(
-        cls,
-        query: str,
-        supporting_files: list[dict[str, Any]],
-        *,
-        max_files: int = 1,
-    ) -> list[str]:
-        """Pick compact text supporting files whose path tokens specifically match the query."""
-        if max_files <= 0 or not supporting_files:
-            return []
-        from openskillmapper.index import tokenize
-
-        q_tokens = set(tokenize(query, include_stems=False)) - cls._GENERIC_PATH_TOKENS
-        if not q_tokens:
-            return []
-        scored: list[tuple[int, int, str]] = []
-        for entry in supporting_files:
-            rel = str(entry.get("path", ""))
-            size_bytes = int(entry.get("size_bytes", 0))
-            ext = Path(rel).suffix.lower()
-            if ext not in cls._TEXT_SUPPORT_EXTS or size_bytes <= 0 or size_bytes > 12_000:
-                continue
-            stem_tokens = set(tokenize(Path(rel).stem, include_stems=False)) - cls._GENERIC_PATH_TOKENS
-            overlap = len(q_tokens & stem_tokens)
-            if overlap > 0:
-                scored.append((overlap, -size_bytes, rel))
-        scored.sort(reverse=True)
-        return [rel for _, _, rel in scored[:max_files]]
-
-    def discover_and_load(
+    def load_skills(
         self,
-        query: str,
+        skill_ids: Sequence[str],
         *,
-        max_skills: int = 3,
-        token_budget: int = 3000,
-        min_score: float = 0.32,
-        env: RuntimeEnvironment | None = None,
-        auto_load_supporting_files: bool = True,
-        max_supporting_files_per_skill: int = 1,
+        token_budget: int | None = None,
+        max_skills: int = MAX_LOAD_SKILLS,
     ) -> dict[str, Any]:
-        """Search comma-separated keyword/phrase queries, verify, and load matching skills in one call."""
-        plan = self.compose(
-            query,
-            max_skills=max_skills,
-            token_budget=token_budget,
-            env=env,
-            min_score=min_score,
-            enforce_raw_budget=False,
-        )
-        char_budget = max(0, token_budget * 4)
-        remaining_chars = char_budget
+        """Load verified original SKILL.md contents for selected skill IDs in one call.
+
+        Re-verifies SHA-256 tree integrity on disk for every skill (fail-closed on tampering).
+        Never silently truncates or rewrites skill contents. When `token_budget` is provided,
+        skills that do not fit in the remaining budget are skipped and reported in
+        `skipped_budget`. Supporting files are listed for separate on-demand loading.
+        """
+        if isinstance(skill_ids, (str, bytes)) or not isinstance(skill_ids, Sequence):
+            raise ValueError("skill_ids must be a list of skill IDs")
+        cleaned_ids: list[str] = []
+        seen_raw: set[str] = set()
+        for raw in skill_ids:
+            sid = str(raw).strip()
+            if sid and sid not in seen_raw:
+                seen_raw.add(sid)
+                cleaned_ids.append(sid)
+        if not cleaned_ids:
+            raise ValueError("skill_ids must contain at least one non-empty skill ID")
+        if len(cleaned_ids) > max_skills:
+            raise ValueError(f"At most {max_skills} skill_ids may be loaded in one call")
+
+        budget: int | None = None
+        if token_budget is not None:
+            budget = int(token_budget)
+            if budget <= 0:
+                raise ValueError("token_budget must be a positive integer")
+
         loaded_skills: list[dict[str, Any]] = []
-        loaded_chars_total = 0
+        skipped_budget: list[dict[str, Any]] = []
+        not_found: list[str] = []
+        seen_resolved: set[str] = set()
+        used_tokens = 0
 
-        for idx, match in enumerate(plan.selected):
-            if remaining_chars < 400:
-                break
-            skills_left = max(1, len(plan.selected) - idx)
-            per_skill_cap = min(remaining_chars, max(1600, remaining_chars // skills_left))
-            # Load full verified SKILL.md (bounded) and selectively extract relevant sections
-            loaded = self.load_skill(match.skill.skill_id, include_body=True, max_chars=64_000)
-            raw_content = str(loaded.get("content", ""))
-            content, was_trimmed = self._select_relevant_sections(raw_content, query, per_skill_cap)
-            truncated = bool(loaded.get("truncated")) or was_trimmed
-            remaining_chars = max(0, remaining_chars - len(content))
-            loaded_chars_total += len(content)
+        for sid in cleaned_ids:
+            try:
+                skill = self.get_skill(sid)
+            except KeyError:
+                not_found.append(sid)
+                continue
+            if skill.skill_id in seen_resolved:
+                continue
+            seen_resolved.add(skill.skill_id)
 
-            sf_entries = loaded.get("supporting_files", [])
-            auto_files: dict[str, str] = {}
-            loaded_rel_set: set[str] = set()
-            if auto_load_supporting_files and remaining_chars >= 400 and sf_entries:
-                matched_rels = self._match_supporting_files(
-                    query, sf_entries, max_files=max_supporting_files_per_skill
-                )
-                if matched_rels:
-                    file_cap = min(remaining_chars, 4000)
-                    extra = self.load_skill(
-                        match.skill.skill_id,
-                        include_supporting_files=matched_rels,
-                        include_body=False,
-                        max_chars=file_cap,
-                    )
-                    for rel, fobj in (extra.get("loaded_files") or {}).items():
-                        ftext = str(fobj.get("content", ""))
-                        if len(ftext) <= remaining_chars:
-                            auto_files[rel] = ftext
-                            loaded_rel_set.add(rel)
-                            remaining_chars = max(0, remaining_chars - len(ftext))
-                            loaded_chars_total += len(ftext)
+            src_dir = self._require_verified_skill_dir(skill)
+            assert skill.provenance is not None
+            file_hashes = skill.provenance.file_hashes
+            if "SKILL.md" not in file_hashes:
+                raise InstallError(f"Skill '{skill.skill_id}' is missing verified SKILL.md hash")
 
-            other_sf = [str(e["path"]) for e in sf_entries if str(e["path"]) not in loaded_rel_set]
+            skill_md = self._read_verified_text_file(
+                src_dir, "SKILL.md", file_hashes["SKILL.md"], offset=0, max_chars=None
+            )
+            skill_tokens = skill.token_estimate or max(1, (skill_md["total_chars"] + 3) // 4)
+
+            if budget is not None and used_tokens + skill_tokens > budget:
+                skipped_budget.append({
+                    "skill_id": skill.skill_id,
+                    "name": skill.name,
+                    "token_estimate": skill_tokens,
+                    "remaining_budget": max(0, budget - used_tokens),
+                    "reason": "exceeds remaining token_budget",
+                })
+                continue
+
+            supporting_files: list[dict[str, Any]] = []
+            for rel in sorted(file_hashes):
+                if rel == "SKILL.md":
+                    continue
+                st = os.lstat(src_dir.joinpath(*rel.split("/")))
+                supporting_files.append({"path": rel, "size_bytes": st.st_size})
+
             entry: dict[str, Any] = {
-                "skill_id": loaded["skill_id"],
-                "name": loaded["name"],
-                "score": round(match.score, 4),
-                "license": loaded["license"],
-                "risk_score": loaded["risk_score"],
-                "token_estimate": loaded.get("token_estimate", match.skill.token_estimate),
-                "content": content,
+                "skill_id": skill.skill_id,
+                "name": skill.name,
+                "description": skill.description,
+                "source": skill.provenance.source_id,
+                "pinned_revision": skill.provenance.pinned_revision,
+                "license": skill.license_verdict.spdx_id if skill.license_verdict else "UNKNOWN",
+                "risk_score": skill.security_report.risk_score if skill.security_report else 100,
+                "content_sha256": skill.provenance.content_sha256,
+                "skill_md_sha256": skill_md["sha256"],
+                "token_estimate": skill_tokens,
+                "total_chars": skill_md["total_chars"],
+                "content": skill_md["content"],
+                "supporting_files": supporting_files,
             }
-            if match.matched_queries:
-                entry["matched_queries"] = list(match.matched_queries)
-            if truncated:
-                entry["truncated"] = True
-            if auto_files:
-                entry["loaded_files"] = auto_files
-            if other_sf:
-                entry["supporting_files"] = other_sf[:12]
-                if len(other_sf) > 12:
-                    entry["supporting_files_count"] = len(other_sf)
             loaded_skills.append(entry)
+            used_tokens += skill_tokens
 
         return {
-            "query": query,
-            "queries": list(plan.queries),
-            "token_budget": token_budget,
-            "total_tokens": loaded_chars_total // 4,
             "loaded_skills": loaded_skills,
-            "unmatched_queries": list(plan.unmatched_queries),
+            "total_tokens": used_tokens,
+            "token_budget": budget,
+            "skipped_budget": skipped_budget,
+            "not_found": not_found,
         }
 
     def stats(self) -> dict[str, Any]:

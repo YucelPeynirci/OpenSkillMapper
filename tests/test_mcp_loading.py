@@ -47,7 +47,7 @@ def _call(server: MCPServer, name: str, arguments: dict) -> tuple[bool, dict]:
     return bool(result["isError"]), payload
 
 
-def test_mcp_get_skills_by_id_and_supporting_file_pagination(tmp_path: Path) -> None:
+def test_mcp_load_skills_by_id_and_supporting_file_pagination(tmp_path: Path) -> None:
     root = tmp_path / "skills"
     _make_skill(
         root,
@@ -66,13 +66,15 @@ def test_mcp_get_skills_by_id_and_supporting_file_pagination(tmp_path: Path) -> 
     server = MCPServer(catalog)
 
     # Load explicitly by skill_ids
-    is_err, payload = _call(server, "get_skills", {"skill_ids": ["local:alpha-guide"]})
+    is_err, payload = _call(server, "load_skills", {"skill_ids": ["local:alpha-guide"]})
     assert is_err is False
     sk = payload["loaded_skills"][0]
     assert sk["skill_id"] == "local:alpha-guide"
     assert "Follow steps A, B, C." in sk["content"]
-    assert sk["truncated"] is False
+    assert sk["content"].startswith("---")
     assert [f["path"] for f in sk["supporting_files"]] == ["assets/logo.png", "references/checklist.md"]
+    assert payload["skipped_budget"] == []
+    assert payload["not_found"] == []
 
     # Load supporting file with pagination
     is_err, page1 = _call(
@@ -141,8 +143,8 @@ def test_mcp_load_skill_security_fail_closed(tmp_path: Path) -> None:
     assert is_err is True
     assert "TAMPERED" not in json.dumps(err)
 
-    # Loading SKILL.md via get_skills(skill_ids=...) also fails closed
-    is_err, err = _call(server, "get_skills", {"skill_ids": ["local:secure-skill"]})
+    # Loading SKILL.md via load_skills also fails closed on tampered skill dir
+    is_err, err = _call(server, "load_skills", {"skill_ids": ["local:secure-skill"]})
     assert is_err is True
 
     # Symlink replacement fails closed without leaking target content
@@ -174,16 +176,16 @@ def test_mcp_ambiguous_name_requires_skill_id(tmp_path: Path) -> None:
     )
     server = MCPServer(catalog)
 
-    is_err, err = _call(server, "get_skills", {"skill_ids": ["shared-name"]})
+    is_err, err = _call(server, "load_skills", {"skill_ids": ["shared-name"]})
     assert is_err is True
     assert "ambiguous" in err["error"].lower()
 
-    is_err, ok_a = _call(server, "get_skills", {"skill_ids": ["src_a:shared-name"]})
+    is_err, ok_a = _call(server, "load_skills", {"skill_ids": ["src_a:shared-name"]})
     assert is_err is False
     assert "# A" in ok_a["loaded_skills"][0]["content"]
 
 
-def test_mcp_list_skills_compact_json_and_no_path_leak(tmp_path: Path) -> None:
+def test_mcp_search_skills_compact_json_and_no_path_leak(tmp_path: Path) -> None:
     root = tmp_path / "skills"
     _make_skill(
         root,
@@ -202,17 +204,22 @@ def test_mcp_list_skills_compact_json_and_no_path_leak(tmp_path: Path) -> None:
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": {"name": "list_skills", "arguments": {"query": "compact guide"}},
+        "params": {"name": "search_skills", "arguments": {"query": "compact guide"}},
     })
     assert resp is not None
     raw_text = resp["result"]["content"][0]["text"]
     assert "\n  " not in raw_text
     payload = json.loads(raw_text)
-    assert payload["results"][0]["supporting_files"] == ["examples/template.md"]
-    assert "skill_path" not in payload["results"][0]
+    item = payload["results"][0]
+    assert item["supporting_files"] == ["examples/template.md"]
+    assert "skill_path" not in item
+    assert "content" not in item
+    assert item["source"] == "local"
+    assert item["license"] == "MIT"
+    assert item["token_estimate"] > 0
 
 
-def test_mcp_get_skills_filters_noise_and_autoloads_matching_supporting_file(tmp_path: Path) -> None:
+def test_mcp_two_stage_search_load_and_supporting_file_on_demand(tmp_path: Path) -> None:
     root = tmp_path / "skills"
     _make_skill(
         root,
@@ -236,34 +243,42 @@ def test_mcp_get_skills_filters_noise_and_autoloads_matching_supporting_file(tmp
     )
     server = MCPServer(catalog)
 
-    is_err, payload = _call(
-        server,
-        "get_skills",
-        {"query": "internal comms 3p update", "max_skills": 3, "token_budget": 2000},
-    )
+    # Stage 1: search_skills returns metadata only (no body)
+    is_err, search_payload = _call(server, "search_skills", {"query": "internal comms 3p update"})
     assert is_err is False
-    ids = [s["skill_id"] for s in payload["loaded_skills"]]
+    ids = [s["skill_id"] for s in search_payload["results"]]
     assert ids == ["local:internal-comms"]
     assert "local:smart-lights" not in ids
-    first = payload["loaded_skills"][0]
-    assert "Use 3P update structure" in first["content"]
-    assert "examples/3p-updates.md" in first["loaded_files"]
-    assert "Progress, Plans, Problems." in first["loaded_files"]["examples/3p-updates.md"]
-    assert "examples/newsletter.md" not in first["loaded_files"]
-    assert "examples/newsletter.md" in first["supporting_files"]
+    assert "content" not in search_payload["results"][0]
+    assert "examples/3p-updates.md" in search_payload["results"][0]["supporting_files"]
 
-    # Tampering fails closed even in get_skills
-    (root / "internal-comms" / "examples/3p-updates.md").write_text("TAMPERED", encoding="utf-8")
-    is_err, after_tamper = _call(
+    # Stage 2: load_skills returns original verified SKILL.md without auto-loading supporting files
+    is_err, load_payload = _call(server, "load_skills", {"skill_ids": ids, "token_budget": 2000})
+    assert is_err is False
+    first = load_payload["loaded_skills"][0]
+    assert "Use 3P update structure" in first["content"]
+    assert "loaded_files" not in first
+    assert [f["path"] for f in first["supporting_files"]] == ["examples/3p-updates.md", "examples/newsletter.md"]
+
+    # Stage 3 (optional): load supporting file on demand
+    is_err, sf = _call(
         server,
-        "get_skills",
-        {"query": "internal comms 3p update", "max_skills": 3, "token_budget": 2000},
+        "load_skill_file",
+        {"skill_id": "local:internal-comms", "file_path": "examples/3p-updates.md"},
     )
     assert is_err is False
-    assert after_tamper["loaded_skills"] == []
+    assert "Progress, Plans, Problems." in sf["content"]
+
+    # Tampering fails closed in both search_skills and load_skills
+    (root / "internal-comms" / "examples/3p-updates.md").write_text("TAMPERED", encoding="utf-8")
+    is_err, after_tamper = _call(server, "search_skills", {"query": "internal comms 3p update"})
+    assert is_err is False
+    assert after_tamper["results"] == []
+    is_err, load_err = _call(server, "load_skills", {"skill_ids": ["local:internal-comms"]})
+    assert is_err is True
 
 
-def test_mcp_get_skills_handles_guessed_skill_ids_with_query_fallback(tmp_path: Path) -> None:
+def test_mcp_load_skills_batch_budget_and_not_found(tmp_path: Path) -> None:
     root = tmp_path / "skills"
     _make_skill(
         root,
@@ -273,8 +288,7 @@ def test_mcp_get_skills_handles_guessed_skill_ids_with_query_fallback(tmp_path: 
     _make_skill(
         root,
         "internal-comms",
-        body="# Internal Comms\nUse 3P update structure for leadership status updates.\n",
-        files={"examples/3p-updates.md": "# 3P Format\nProgress, Plans, Problems.\n"},
+        body="# Internal Comms\n" + ("Detailed communication guidance. " * 40) + "\n",
     )
     catalog = SkillCatalog()
     catalog.ingest_source(
@@ -283,26 +297,31 @@ def test_mcp_get_skills_handles_guessed_skill_ids_with_query_fallback(tmp_path: 
     )
     server = MCPServer(catalog)
 
-    # Guessed unknown skill_id alongside a valid ID and query should not error;
-    # it loads the valid skill and discovers the remaining match via query + unresolved tokens.
+    # Batch load with partial not_found and tight token_budget reports skipped_budget without truncating
+    brand_tokens = catalog.get_skill("local:brand-guidelines").token_estimate
     is_err, payload = _call(
         server,
-        "get_skills",
+        "load_skills",
         {
-            "query": "brand guidelines and 3p status update formatting",
-            "skill_ids": ["brand-guidelines", "3p-updates"],
-            "max_skills": 3,
-            "token_budget": 4000,
+            "skill_ids": ["local:brand-guidelines", "local:internal-comms", "nonexistent-skill"],
+            "token_budget": brand_tokens + 5,
         },
     )
     assert is_err is False
-    ids = [s["skill_id"] for s in payload["loaded_skills"]]
-    assert "local:brand-guidelines" in ids
-    assert "local:internal-comms" in ids
-    assert payload["unresolved_skill_ids"] == ["3p-updates"]
-    comms = [s for s in payload["loaded_skills"] if s["skill_id"] == "local:internal-comms"][0]
-    assert "examples/3p-updates.md" in comms.get("loaded_files", {})
+    assert [s["skill_id"] for s in payload["loaded_skills"]] == ["local:brand-guidelines"]
+    assert [s["skill_id"] for s in payload["skipped_budget"]] == ["local:internal-comms"]
+    assert payload["not_found"] == ["nonexistent-skill"]
+    assert payload["total_tokens"] == brand_tokens
+    assert payload["token_budget"] == brand_tokens + 5
 
-    # Unknown skill_ids alone without query still fails closed
-    is_err, err = _call(server, "get_skills", {"skill_ids": ["nonexistent-skill"]})
-    assert is_err is True
+    # Batch load without token_budget loads all found skills verbatim in one call
+    is_err, full = _call(
+        server,
+        "load_skills",
+        {"skill_ids": ["local:brand-guidelines", "local:internal-comms"]},
+    )
+    assert is_err is False
+    assert [s["skill_id"] for s in full["loaded_skills"]] == ["local:brand-guidelines", "local:internal-comms"]
+    assert full["token_budget"] is None
+    assert full["skipped_budget"] == []
+    assert full["not_found"] == []

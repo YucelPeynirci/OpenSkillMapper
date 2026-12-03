@@ -103,7 +103,7 @@ def test_mcp_metrics_proxy_records_rpc_overhead(tmp_path: Path) -> None:
     reqs = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_skills", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search_skills", "arguments": {"query": "demo"}}},
     ]
     stdin_data = "\n".join(json.dumps(r) for r in reqs) + "\n"
     proc = subprocess.run(
@@ -193,7 +193,7 @@ def test_prompt_modes_and_usage_classification(tmp_path: Path) -> None:
     p_auto = build_task_prompt("Build a report.", "autonomous")
     p_inst = build_task_prompt("Build a report.", "instructed")
     assert p_auto == "Build a report."
-    assert "get_skills" in p_inst and p_inst.startswith("Build a report.")
+    assert "search_skills" in p_inst and "load_skills" in p_inst and p_inst.startswith("Build a report.")
 
     assert classify_mcp_usage({"exit_code": 0}, {"enabled": False}) == "control_no_mcp"
     assert classify_mcp_usage({"exit_code": -1, "infra_failure": True}, {"enabled": True}) == "infra_failure"
@@ -201,10 +201,10 @@ def test_prompt_modes_and_usage_classification(tmp_path: Path) -> None:
     assert classify_mcp_usage({"exit_code": 0}, {"enabled": True, "tool_call_count": 1, "loaded_skill_ids": []}) == "mcp_queried_no_load"
     assert classify_mcp_usage({"exit_code": 0}, {"enabled": True, "tool_call_count": 1, "loaded_skill_ids": ["theme-factory"]}) == "skill_assisted"
 
-    # Verify summarize_mcp_log recognizes get_skills as a skill-loading tool
+    # Verify summarize_mcp_log recognizes load_skills as a skill-loading tool
     log = tmp_path / "mcp.jsonl"
     log.write_text(
-        json.dumps({"event": "rpc", "method": "tools/call", "tool": "get_skills", "returned_skill_ids": ["s1", "s2"], "latency_ms": 5.0, "req_bytes": 40, "resp_bytes": 400, "is_error": False}) + "\n",
+        json.dumps({"event": "rpc", "method": "tools/call", "tool": "load_skills", "returned_skill_ids": ["s1", "s2"], "latency_ms": 5.0, "req_bytes": 40, "resp_bytes": 400, "is_error": False}) + "\n",
         encoding="utf-8",
     )
     summ = summarize_mcp_log(log)

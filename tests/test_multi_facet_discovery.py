@@ -13,7 +13,6 @@ import pytest
 
 from openskillmapper import discovery
 from openskillmapper.catalog import SkillCatalog
-from openskillmapper.composer import compose_skills
 from openskillmapper.discovery import (
     DiscoveryError,
     OnlineDiscovery,
@@ -60,12 +59,25 @@ def _build_zip(repo: str, files: dict[str, tuple[bytes, int]]) -> bytes:
     return buf.getvalue()
 
 
-def _mcp_get_skills(server: MCPServer, query: str, **kwargs) -> dict:
+def _mcp_search_skills(server: MCPServer, query: str, **kwargs) -> dict:
     resp = server.handle_request({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": {"name": "get_skills", "arguments": {"query": query, **kwargs}},
+        "params": {"name": "search_skills", "arguments": {"query": query, **kwargs}},
+    })
+    assert resp is not None
+    result = resp["result"]
+    assert not result["isError"], result
+    return json.loads(result["content"][0]["text"])
+
+
+def _mcp_load_skills(server: MCPServer, skill_ids: list[str], **kwargs) -> dict:
+    resp = server.handle_request({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": "load_skills", "arguments": {"skill_ids": skill_ids, **kwargs}},
     })
     assert resp is not None
     result = resp["result"]
@@ -106,13 +118,13 @@ def test_small_catalog_idf_and_ly_stemming(tmp_path):
     hit = catalog.index.search("inspect UI visually", top_k=3)
     assert hit and hit[0].score >= 0.32
 
-    plan_hit = compose_skills(catalog.index, "inspect UI visually")
-    assert len(plan_hit.selected) == 1
-    assert plan_hit.unmatched_queries == ()
+    hit_res = catalog.search_skills("inspect UI visually")
+    assert len(hit_res["results"]) == 1
+    assert hit_res["unmatched_queries"] == []
 
-    plan_miss = compose_skills(catalog.index, "configure kubernetes ingress helm chart")
-    assert plan_miss.selected == ()
-    assert plan_miss.unmatched_queries == ("configure kubernetes ingress helm chart",)
+    miss_res = catalog.search_skills("configure kubernetes ingress helm chart")
+    assert miss_res["results"] == []
+    assert miss_res["unmatched_queries"] == ["configure kubernetes ingress helm chart"]
 
 
 def test_network_rejects_oversized_content_length_before_reading():
@@ -208,11 +220,17 @@ def test_multi_facet_raw_first_agents_layout_and_mcp_coverage(tmp_path, monkeypa
     server = MCPServer(SkillCatalog(), discovery_config=cfg, cache_dir=tmp_path / "cache")
     query = "fastapi backend postgresql, security audit vulnerabilities"
 
-    payload = _mcp_get_skills(server, query, token_budget=3000)
-    loaded_names = {item["name"] for item in payload["loaded_skills"]}
+    search_payload = _mcp_search_skills(server, query)
+    found_names = {item["name"] for item in search_payload["results"]}
+    assert "fastapi-backend" in found_names
+    assert "security-auditor" in found_names
+    assert search_payload["unmatched_queries"] == []
+    assert all("content" not in item for item in search_payload["results"])
+    # Stage 2: batch load the selected skill IDs
+    loaded_payload = _mcp_load_skills(server, [item["skill_id"] for item in search_payload["results"]], token_budget=3000)
+    loaded_names = {item["name"] for item in loaded_payload["loaded_skills"]}
     assert "fastapi-backend" in loaded_names
     assert "security-auditor" in loaded_names
-    assert payload["unmatched_queries"] == []
     # Raw-first should have avoided downloading full repo archives entirely.
     assert archive_hits == []
     assert any(t in searched_terms for t in ("fastapi", "postgresql"))

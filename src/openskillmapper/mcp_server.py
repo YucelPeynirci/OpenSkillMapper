@@ -1,9 +1,9 @@
 """Universal, zero-dependency MCP (Model Context Protocol) server for OpenSkillMapper.
 
 Supports standard MCP stdio and optional Streamable HTTP (2025-03-26) transports.
-Exposes single-call skill discovery + SHA-256 verified loading, on-demand supporting
-file reads, metadata browsing, MCP resources, and optional on-demand trusted-source
-refresh and local skill auditing.
+Exposes a two-stage skill workflow (`search_skills` metadata search + `load_skills`
+SHA-256 verified batch loading), on-demand supporting file reads (`load_skill_file`),
+MCP resources, and optional trusted-source refresh and local skill auditing.
 """
 
 from __future__ import annotations
@@ -102,42 +102,51 @@ class MCPServer:
     def server_instructions(self) -> str:
         return (
             f"OpenSkillMapper provides {self._catalog_summary_text()}. "
-            "Before starting a specialized task, extract concise domain keywords or short phrases "
-            "and call `get_skills` once with a comma-separated `query` "
-            "(e.g. 'brand guidelines, internal comms' or 'fastapi backend, postgresql') to retrieve "
-            "verified instructions and matching reference files in a single round trip."
+            "Use a two-stage workflow: (1) call `search_skills` with comma-separated keywords or short "
+            "phrases (e.g. 'postgresql, security audit') to inspect matching skill metadata and token "
+            "estimates, then (2) call `load_skills` with the exact `skill_ids` you choose to retrieve "
+            "verified original SKILL.md contents in one call. Use `load_skill_file` only when you need "
+            "a specific supporting file."
         )
 
     def list_tools(self) -> list[dict[str, Any]]:
         summary = self._catalog_summary_text(max_names=16)
         tools: list[dict[str, Any]] = [
             {
-                "name": "get_skills",
+                "name": "search_skills",
                 "description": (
-                    f"Search and load verified Agent Skills (instructions, templates, themes, and matching "
-                    f"reference files) in ONE call using comma-separated keywords or short multi-word phrases. "
-                    f"Each comma-separated expression is searched independently; matching skills are merged, "
-                    f"deduplicated, packed within token_budget, and re-verified with SHA-256. "
-                    f"Expressions with no matches are reported in `unmatched_queries`. "
-                    f"Catalog: {summary}. Returns an empty list when no skill matches; never executes code."
+                    f"Search verified Agent Skills using comma-separated keywords or short phrases "
+                    f"(e.g. 'swiftui, pdf, security audit'). Searches the local catalog and triggers "
+                    f"optional online discovery when configured and expressions are unmatched. "
+                    f"Returns deduplicated metadata only (skill_id, name, original description, "
+                    f"token_estimate, source, license, supporting_files) without loading SKILL.md bodies "
+                    f"or requiring a token budget. Catalog: {summary}. Never executes code."
                 ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "query": {
                             "type": "string",
-                            "description": "Comma-separated keywords or short search phrases (e.g. 'swiftui, pdf, security audit'). Do not pass long natural-language paragraphs.",
+                            "description": "Comma-separated keywords or short search phrases (e.g. 'postgresql, security audit').",
                         },
-                        "skill_ids": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "description": "Optional exact skill_id(s) already known from list_skills. Omit when searching by 'query'.",
+                        "limit": {
+                            "type": "integer",
+                            "default": SkillCatalog.DEFAULT_SEARCH_LIMIT,
+                            "minimum": 1,
+                            "maximum": SkillCatalog.MAX_SEARCH_LIMIT,
+                            "description": "Maximum number of deduplicated results to return.",
                         },
-                        "max_skills": {"type": "integer", "default": 3, "minimum": 1, "maximum": 8},
-                        "token_budget": {"type": "integer", "default": 3000, "minimum": 400},
-                        "min_score": {"type": "number", "default": 0.32},
-                        "auto_load_supporting_files": {"type": "boolean", "default": True},
+                        "category": {
+                            "type": "string",
+                            "description": "Optional category filter.",
+                        },
+                        "min_score": {
+                            "type": "number",
+                            "default": 0.32,
+                            "description": "Minimum relevance score threshold.",
+                        },
                     },
+                    "required": ["query"],
                 },
                 "annotations": {
                     "readOnlyHint": self._demand is None,
@@ -147,10 +156,43 @@ class MCPServer:
                 },
             },
             {
+                "name": "load_skills",
+                "description": (
+                    "Load verified original SKILL.md contents for a list of selected skill_ids in one call. "
+                    "Re-verifies SHA-256 integrity on disk (fail-closed on tampering). Never silently truncates "
+                    "or rewrites skill contents; when optional token_budget is provided, skills that do not fit "
+                    "are reported in `skipped_budget`. Read-only, never executes code."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "skill_ids": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "minItems": 1,
+                            "maxItems": SkillCatalog.MAX_LOAD_SKILLS,
+                            "description": "Exact skill_id values selected from search_skills.",
+                        },
+                        "token_budget": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Optional total token budget. Skills that do not fit are skipped and reported in skipped_budget without truncation.",
+                        },
+                    },
+                    "required": ["skill_ids"],
+                },
+                "annotations": {
+                    "readOnlyHint": True,
+                    "destructiveHint": False,
+                    "idempotentHint": True,
+                    "openWorldHint": False,
+                },
+            },
+            {
                 "name": "load_skill_file",
                 "description": (
                     "Read a specific verified supporting file (theme, reference, template, or script source) "
-                    "listed under supporting_files from a previous get_skills or list_skills call. "
+                    "listed under supporting_files from a previous search_skills or load_skills call. "
                     "Re-verifies SHA-256; read-only, never executes code."
                 ),
                 "inputSchema": {
@@ -165,28 +207,6 @@ class MCPServer:
                         "max_chars": {"type": "integer", "default": 24000, "minimum": 200},
                     },
                     "required": ["skill_id", "file_path"],
-                },
-                "annotations": {
-                    "readOnlyHint": True,
-                    "destructiveHint": False,
-                    "idempotentHint": True,
-                    "openWorldHint": False,
-                },
-            },
-            {
-                "name": "list_skills",
-                "description": (
-                    "Browse or search verified skills in the catalog (metadata only, no full SKILL.md bodies). "
-                    "Use get_skills instead when you want to load verified instructions in one call."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "query": {"type": "string", "description": "Optional comma-separated keywords or phrases; omit to list catalog skills."},
-                        "category": {"type": "string", "description": "Optional category filter."},
-                        "top_k": {"type": "integer", "default": 10, "minimum": 1, "maximum": 100},
-                        "min_score": {"type": "number", "default": 0.28},
-                    },
                 },
                 "annotations": {
                     "readOnlyHint": True,
@@ -283,44 +303,22 @@ class MCPServer:
             ]
         }
 
-    @staticmethod
-    def _compact_skill(sk: Any, *, score: float | None = None, max_desc: int = 200, max_sf: int = 12) -> dict[str, Any]:
-        desc = str(sk.description or "").strip()
-        if len(desc) > max_desc:
-            desc = desc[: max_desc - 3].rstrip() + "..."
-        sf = sorted(sk.supporting_files)
-        item: dict[str, Any] = {
-            "skill_id": sk.skill_id,
-            "name": sk.name,
-            "description": desc,
-            "category": sk.category,
-            "license": sk.license_verdict.spdx_id if sk.license_verdict else "UNKNOWN",
-            "risk_score": sk.security_report.risk_score if sk.security_report else 100,
-            "token_estimate": sk.token_estimate,
-            "supporting_files_count": len(sf),
-            "supporting_files": sf[:max_sf],
-        }
-        if score is not None:
-            item["score"] = round(score, 4)
-        return item
-
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        if name == "get_skills" and not arguments.get("skill_ids"):
+        if name == "search_skills":
             query = str(arguments.get("query", "")).strip()
             if not query:
-                raise ValueError("Provide either 'query' or 'skill_ids'")
-            options = {
-                "max_skills": int(arguments.get("max_skills", 3)),
-                "token_budget": int(arguments.get("token_budget", 3000)),
+                raise ValueError("'query' must be a non-empty comma-separated string of keywords or short phrases")
+            category = arguments.get("category")
+            options: dict[str, Any] = {
+                "limit": int(arguments.get("limit", SkillCatalog.DEFAULT_SEARCH_LIMIT)),
+                "categories": [str(category)] if category else None,
                 "min_score": float(arguments.get("min_score", 0.32)),
                 "env": RuntimeEnvironment.detect(),
-                "auto_load_supporting_files": bool(arguments.get("auto_load_supporting_files", True)),
             }
             with self._lock:
                 before = self.catalog
-                result = before.discover_and_load(query, **options)
-            if (self._demand and options["max_skills"] > 0 and options["token_budget"] >= 100
-                    and (not result["loaded_skills"] or result.get("unmatched_queries"))):
+                result = before.search_skills(query, **options)
+            if self._demand and (not result["results"] or result.get("unmatched_queries")):
                 status = None
                 if self._online:
                     status = self._online.expand(query, unmatched_queries=result.get("unmatched_queries"))
@@ -329,83 +327,21 @@ class MCPServer:
                 with self._lock:
                     after = self.catalog
                     if after is not before:
-                        result = after.discover_and_load(query, **options)
+                        result = after.search_skills(query, **options)
                 if status is not None:
                     result["discovery"] = status
             return result
+
         with self._lock:
-            if name == "get_skills":
-                raw_ids = arguments.get("skill_ids")
-                query = str(arguments.get("query", "")).strip()
-                max_skills = int(arguments.get("max_skills", 3))
-                token_budget = int(arguments.get("token_budget", 3000))
-                min_score = float(arguments.get("min_score", 0.32))
-                auto_load = bool(arguments.get("auto_load_supporting_files", True))
-
-                if raw_ids:
-                    if not isinstance(raw_ids, list):
-                        raise ValueError("skill_ids must be a list of skill IDs or names")
-                    char_budget = max(2000, token_budget * 4)
-                    remaining_chars = char_budget
-                    per_cap = max(1600, char_budget // max(1, min(len(raw_ids), max_skills)))
-                    loaded_skills: list[dict[str, Any]] = []
-                    loaded_ids: set[str] = set()
-                    unresolved_ids: list[str] = []
-                    for sid in raw_ids[:max_skills]:
-                        sid_str = str(sid).strip()
-                        if not sid_str:
-                            continue
-                        try:
-                            loaded = self.catalog.load_skill(sid_str, include_body=True, max_chars=min(remaining_chars, per_cap))
-                        except KeyError:
-                            unresolved_ids.append(sid_str)
-                            continue
-                        if loaded["skill_id"] in loaded_ids:
-                            continue
-                        loaded_ids.add(loaded["skill_id"])
-                        remaining_chars = max(0, remaining_chars - len(str(loaded.get("content", ""))))
-                        loaded_skills.append(loaded)
-
-                    if not loaded_skills and not query and unresolved_ids:
-                        raise KeyError(f"Unknown skill(s): {', '.join(unresolved_ids)}")
-
-                    # If query was also provided or some guessed skill_ids did not match,
-                    # discover remaining relevant skills via query + unresolved tokens.
-                    fallback_queries: list[str] = []
-                    if unresolved_ids:
-                        fallback_queries.append(" ".join(unresolved_ids).strip())
-                    effective_query = " ".join([p for p in [query, *unresolved_ids] if p]).strip()
-                    if effective_query and effective_query not in fallback_queries:
-                        fallback_queries.append(effective_query)
-                    remaining_slots = max(0, max_skills - len(loaded_skills))
-                    if fallback_queries and remaining_slots > 0 and remaining_chars >= 400:
-                        env = RuntimeEnvironment.detect()
-                        for fq in fallback_queries:
-                            if len(loaded_skills) >= max_skills:
-                                break
-                            discovered = self.catalog.discover_and_load(
-                                fq,
-                                max_skills=max_skills,
-                                token_budget=max(500, remaining_chars // 4),
-                                min_score=min(min_score, 0.28) if unresolved_ids else min_score,
-                                env=env,
-                                auto_load_supporting_files=auto_load,
-                            )
-                            for item in discovered.get("loaded_skills", []):
-                                if len(loaded_skills) >= max_skills:
-                                    break
-                                if item["skill_id"] not in loaded_ids:
-                                    loaded_ids.add(item["skill_id"])
-                                    loaded_skills.append(item)
-
-                    result: dict[str, Any] = {
-                        "query": query,
-                        "loaded_skills": loaded_skills,
-                        "token_budget": token_budget,
-                    }
-                    if unresolved_ids:
-                        result["unresolved_skill_ids"] = unresolved_ids
-                    return result
+            if name == "load_skills":
+                skill_ids = arguments.get("skill_ids")
+                if not isinstance(skill_ids, list):
+                    raise ValueError("skill_ids must be a list of skill IDs")
+                token_budget = arguments.get("token_budget")
+                return self.catalog.load_skills(
+                    skill_ids,
+                    token_budget=int(token_budget) if token_budget is not None else None,
+                )
 
             if name == "load_skill_file":
                 skill_id = str(arguments.get("skill_id", ""))
@@ -418,31 +354,6 @@ class MCPServer:
                     offset=offset,
                     max_chars=max_chars,
                 )
-
-            if name == "list_skills":
-                query = str(arguments.get("query", "")).strip()
-                category = arguments.get("category")
-                top_k = int(arguments.get("top_k", 10))
-                min_score = float(arguments.get("min_score", 0.28))
-                cats = [str(category)] if category else None
-                if query:
-                    env = RuntimeEnvironment.detect()
-                    matches = self.catalog.search(
-                        query, top_k=top_k, env=env, categories=cats, min_score=min_score
-                    )
-                    return {
-                        "query": query,
-                        "results": [self._compact_skill(m.skill, score=m.score) for m in matches],
-                    }
-                skills = sorted(self.catalog.skills, key=lambda s: s.skill_id)
-                if category:
-                    cat_l = str(category).lower()
-                    skills = [s for s in skills if s.category.lower() == cat_l]
-                return {
-                    "total": len(skills),
-                    "stats": self.catalog.stats(),
-                    "results": [self._compact_skill(s) for s in skills[:top_k]],
-                }
 
             if name == "refresh_skills":
                 if self.sources_config is None:
