@@ -13,11 +13,11 @@ from pathlib import Path
 from typing import Sequence
 
 from .catalog import SkillCatalog
-from .discovery import OnlineDiscovery
+from .discovery import IndexedSkills
 from .installer import InstallError, uninstall_skills
 from .license_gate import evaluate_license
 from .mcp_server import MCPServer
-from .models import LicensePolicy, RuntimeEnvironment, TrustedSource, TrustTier
+from .models import LicensePolicy, TrustedSource, TrustTier
 from .parser import parse_skill_dir
 from .security_gate import audit_skill
 from .sources import (
@@ -103,62 +103,26 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
 
 def _cmd_search(args: argparse.Namespace) -> int:
     catalog = SkillCatalog.load_sqlite(args.db)
-    discovery = (OnlineDiscovery(args.discovery_config, args.cache_dir, license_policy=catalog.license_policy)
-                 if args.discovery_config else None)
-    local = discovery.local_view(catalog) if discovery else catalog
-    env = RuntimeEnvironment.detect(strict_bins=args.strict_bins, strict_env=args.strict_env)
-    options = dict(
-        limit=args.limit,
-        env=env,
-        categories=args.category or None,
-        min_score=args.min_score,
-    )
-    payload = local.search_skills(args.query, **options)
-    if discovery and (not payload["results"] or payload.get("unmatched_queries")):
-        status = discovery.expand(args.query, unmatched_queries=payload.get("unmatched_queries"))
-        updated = discovery.local_view(catalog)
-        if updated is not local:
-            payload = updated.search_skills(args.query, **options)
-        payload["discovery"] = status
+    indexed = IndexedSkills(args.cache_dir, offline=args.offline)
+    payload = indexed.search(catalog, args.query, limit=args.limit)
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
-        results = payload.get("results", [])
-        if not results:
-            print("No matching verified skills found.")
-        for idx, item in enumerate(results, start=1):
-            print(
-                f"{idx}. {item['skill_id']} ({item['name']}) score={item['score']:.3f} "
-                f"tokens={item['token_estimate']} source={item['source']} license={item['license']}"
-            )
-            if item.get("description"):
-                print(f"   {item['description']}")
-        if payload.get("unmatched_queries"):
-            print(f"Unmatched queries: {', '.join(payload['unmatched_queries'])}")
-        if "discovery" in payload:
-            print("Discovery: " + json.dumps(payload["discovery"], sort_keys=True))
+        for item in payload["results"]:
+            print(f"{item['skill_id']} ({item['name']}) [{item['verification']}] "
+                  f"source={item['source']} tokens={item['token_estimate']} installs={item['installs']}")
+            if item["description"] is not None:
+                print(f"  {item['description']}")
+        for error in payload["errors"]:
+            print(f"Search failed for {error['query']!r}: {error['error_code']}", file=sys.stderr)
     return 0
 
 
 def _cmd_load(args: argparse.Namespace) -> int:
     catalog = SkillCatalog.load_sqlite(args.db)
-    discovery = (
-        OnlineDiscovery(
-            args.discovery_config,
-            args.cache_dir,
-            license_policy=catalog.license_policy,
-            cache_max_skills=args.cache_max_skills,
-            cache_max_bytes=args.cache_max_bytes,
-        )
-        if args.discovery_config else None
-    )
-    local = discovery.local_view(catalog) if discovery else catalog
-    payload = local.load_skills(
-        args.skill_ids,
-        token_budget=args.token_budget,
-        ensure_materialized=discovery.materialize_skill if discovery else None,
-        on_loaded=discovery.record_successful_loads if discovery else None,
-    )
+    indexed = IndexedSkills(args.cache_dir, sources_config=args.sources_config, offline=args.offline,
+                            cache_max_skills=args.cache_max_skills, cache_max_bytes=args.cache_max_bytes)
+    payload = indexed.load(catalog, args.skill_ids, token_budget=args.token_budget)
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
@@ -409,8 +373,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
         db_path=args.db,
         lock_path=args.lockfile,
         cache_dir=args.cache_dir,
-        demand_sources_config=args.demand_sources_config,
-        discovery_config=args.discovery_config,
+        offline=args.offline,
         cache_max_skills=args.cache_max_skills,
         cache_max_bytes=args.cache_max_bytes,
     )
@@ -440,17 +403,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_in.add_argument("--json", action="store_true", help="Output JSON.")
     p_in.set_defaults(func=_cmd_ingest)
 
-    # search (metadata only + optional online discovery)
-    p_se = sub.add_parser("search", help="Search verified skills by keyword or phrase expressions (metadata only).")
+    # Indexed search (metadata only)
+    p_se = sub.add_parser("search", help="Search skills.sh and local skill metadata.")
     p_se.add_argument("query", help="Comma-separated keywords or short search phrases.")
     p_se.add_argument("--db", default=DEFAULT_DB_PATH)
-    p_se.add_argument("--discovery-config", help="Opt in to query-driven public discovery for unmatched queries.")
     p_se.add_argument("--cache-dir", default=DEFAULT_CACHE_DIR)
-    p_se.add_argument("--limit", "--top-k", dest="limit", type=int, default=SkillCatalog.DEFAULT_SEARCH_LIMIT)
-    p_se.add_argument("--min-score", type=float, default=0.32)
-    p_se.add_argument("--strict-bins", action="store_true")
-    p_se.add_argument("--strict-env", action="store_true")
-    p_se.add_argument("--category", action="append")
+    p_se.add_argument("--offline", action="store_true", help="Do not query external indexes or fetch packages.")
+    p_se.add_argument("--limit", type=int, default=SkillCatalog.DEFAULT_SEARCH_LIMIT)
     p_se.add_argument("--json", action="store_true")
     p_se.set_defaults(func=_cmd_search)
 
@@ -458,8 +417,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_ld = sub.add_parser("load", help="Load verified original SKILL.md contents for selected skill IDs.")
     p_ld.add_argument("skill_ids", nargs="+", help="One or more skill IDs selected from search.")
     p_ld.add_argument("--db", default=DEFAULT_DB_PATH)
-    p_ld.add_argument("--discovery-config", help="Include locally cached skills from online discovery and download on demand.")
+    p_ld.add_argument("--sources-config", help="Trusted, pinned GitHub sources for remote loading.")
     p_ld.add_argument("--cache-dir", default=DEFAULT_CACHE_DIR)
+    p_ld.add_argument("--offline", action="store_true", help="Do not query external indexes or fetch packages.")
     p_ld.add_argument("--cache-max-skills", type=int, default=None, help="Override max cached remote skill packages on disk (LFU eviction).")
     p_ld.add_argument("--cache-max-bytes", type=int, default=None, help="Override max cached remote skill bytes on disk (LFU eviction).")
     p_ld.add_argument("--token-budget", type=int, default=None, help="Optional total token budget (never truncates; reports skipped skills).")
@@ -538,11 +498,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_mc.add_argument("--http-port", type=int, default=8765, help="Bind port for Streamable HTTP (default: 8765).")
     p_mc.add_argument("--http-path", default="/mcp", help="HTTP endpoint path (default: /mcp).")
     p_mc.add_argument("--sources-config", help="Optional trusted-sources JSON file to enable on-demand refresh_skills tool.")
-    discovery_options = p_mc.add_mutually_exclusive_group()
-    discovery_options.add_argument("--discovery-config", help="Opt in to query-driven public discovery on search_skills misses.")
-    discovery_options.add_argument("--demand-sources-config", help="Legacy pinned-source scans on search_skills misses.")
     p_mc.add_argument("--lockfile", help="Optional lockfile path updated when refresh_skills(apply=true) runs.")
     p_mc.add_argument("--cache-dir", default=DEFAULT_CACHE_DIR)
+    p_mc.add_argument("--offline", action="store_true", help="Do not query external indexes or fetch packages.")
     p_mc.add_argument("--cache-max-skills", type=int, default=None, help="Override max cached remote skill packages on disk (LFU eviction).")
     p_mc.add_argument("--cache-max-bytes", type=int, default=None, help="Override max cached remote skill bytes on disk (LFU eviction).")
     p_mc.add_argument("--allow-dir", action="append", help="Directory the audit_skill tool may read (repeatable). Without it audit_skill is disabled.")

@@ -20,10 +20,9 @@ from urllib.parse import urlparse
 
 from . import __version__
 from .catalog import SkillCatalog
-from .demand import DemandCatalog
-from .discovery import OnlineDiscovery
+from .discovery import IndexedSkills
 from .license_gate import evaluate_license
-from .models import LicensePolicy, RuntimeEnvironment
+from .models import LicensePolicy
 from .parser import parse_skill_dir
 from .security_gate import audit_skill
 from .sources import DEFAULT_CACHE_DIR, refresh_trusted_sources
@@ -57,8 +56,7 @@ class MCPServer:
         db_path: Path | str | None = None,
         lock_path: Path | str | None = None,
         cache_dir: Path | str = DEFAULT_CACHE_DIR,
-        demand_sources_config: Path | str | None = None,
-        discovery_config: Path | str | None = None,
+        offline: bool = False,
         cache_max_skills: int | None = None,
         cache_max_bytes: int | None = None,
     ) -> None:
@@ -69,25 +67,15 @@ class MCPServer:
         self.lock_path = Path(lock_path).expanduser().resolve() if lock_path else None
         self.cache_dir = Path(cache_dir).expanduser().resolve()
         self._lock = threading.RLock()
-        if discovery_config and demand_sources_config:
-            raise ValueError("Choose discovery config or legacy demand sources, not both")
-        self._online = (
-            OnlineDiscovery(
-                discovery_config,
-                self.cache_dir,
-                license_policy=catalog.license_policy,
-                cache_max_skills=cache_max_skills,
-                cache_max_bytes=cache_max_bytes,
-            )
-            if discovery_config else None
+        self._indexed = IndexedSkills(
+            self.cache_dir, sources_config=self.sources_config, offline=offline,
+            cache_max_skills=cache_max_skills, cache_max_bytes=cache_max_bytes,
         )
-        self._legacy_demand = DemandCatalog(demand_sources_config, self.cache_dir) if demand_sources_config else None
-        self._demand = self._online or self._legacy_demand
 
     @property
     def catalog(self) -> SkillCatalog:
         with self._lock:
-            return self._demand.local_view(self._base_catalog) if self._demand else self._base_catalog
+            return self._base_catalog
 
     def _check_allowed(self, raw: str) -> Path:
         if not self.allowed_roots:
@@ -120,50 +108,20 @@ class MCPServer:
         )
 
     def list_tools(self) -> list[dict[str, Any]]:
-        summary = self._catalog_summary_text(max_names=16)
         tools: list[dict[str, Any]] = [
             {
                 "name": "search_skills",
-                "description": (
-                    f"Search verified Agent Skills using comma-separated keywords or short phrases "
-                    f"(e.g. 'swiftui, pdf, security audit'). Searches the local catalog and triggers "
-                    f"optional online discovery when configured and expressions are unmatched. "
-                    f"Returns deduplicated metadata only (skill_id, name, original description, "
-                    f"token_estimate, source, license, supporting_files) without loading SKILL.md bodies "
-                    f"or requiring a token budget. Catalog: {summary}. Never executes code."
-                ),
+                "description": "Search skills.sh with comma-separated public keywords or short phrases. Returns "
+                               "provider-ranked metadata only; remote candidates are unverified. Do not submit secrets.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Comma-separated keywords or short search phrases (e.g. 'postgresql, security audit').",
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "default": SkillCatalog.DEFAULT_SEARCH_LIMIT,
-                            "minimum": 1,
-                            "maximum": SkillCatalog.MAX_SEARCH_LIMIT,
-                            "description": "Maximum number of deduplicated results to return.",
-                        },
-                        "category": {
-                            "type": "string",
-                            "description": "Optional category filter.",
-                        },
-                        "min_score": {
-                            "type": "number",
-                            "default": 0.32,
-                            "description": "Minimum relevance score threshold.",
-                        },
+                        "query": {"type": "string", "maxLength": 512},
+                        "limit": {"type": "integer", "default": 10, "minimum": 1, "maximum": 50},
                     },
                     "required": ["query"],
                 },
-                "annotations": {
-                    "readOnlyHint": self._demand is None,
-                    "destructiveHint": False,
-                    "idempotentHint": self._demand is None,
-                    "openWorldHint": self._demand is not None,
-                },
+                "annotations": {"readOnlyHint": True, "openWorldHint": not self._indexed.offline},
             },
             {
                 "name": "load_skills",
@@ -192,17 +150,17 @@ class MCPServer:
                     "required": ["skill_ids"],
                 },
                 "annotations": {
-                    "readOnlyHint": True,
+                    "readOnlyHint": False,
                     "destructiveHint": False,
-                    "idempotentHint": True,
-                    "openWorldHint": False,
+                    "idempotentHint": False,
+                    "openWorldHint": not self._indexed.offline and self.sources_config is not None,
                 },
             },
             {
                 "name": "load_skill_file",
                 "description": (
                     "Read a specific verified supporting file (theme, reference, template, or script source) "
-                    "listed under supporting_files from a previous search_skills or load_skills call. "
+                    "listed under supporting_files from a previous load_skills call. "
                     "Re-verifies SHA-256; read-only, never executes code."
                 ),
                 "inputSchema": {
@@ -293,16 +251,6 @@ class MCPServer:
         view = self.catalog
         if "/" in rest:
             skill_id, file_path = rest.split("/", 1)
-            if self._online is not None:
-                try:
-                    sk = view.get_skill(skill_id)
-                except KeyError:
-                    sk = None
-                if sk is not None and not sk.materialized:
-                    mat, err = self._online.materialize_skill(sk.skill_id, frozenset({sk.skill_id}))
-                    if err is not None or mat is None:
-                        raise ValueError(f"Failed to download/verify skill '{sk.skill_id}': {err}")
-                    view = self.catalog
             loaded = view.load_skill_file(skill_id, file_path)
             return {
                 "contents": [
@@ -313,19 +261,7 @@ class MCPServer:
                     }
                 ]
             }
-        if self._online is not None:
-            try:
-                sk = view.get_skill(rest)
-            except KeyError:
-                sk = None
-            if sk is not None and not sk.materialized:
-                mat, err = self._online.materialize_skill(sk.skill_id, frozenset({sk.skill_id}))
-                if err is not None or mat is None:
-                    raise ValueError(f"Failed to download/verify skill '{sk.skill_id}': {err}")
-                view = self.catalog
         loaded = view.load_skill(rest, include_body=True)
-        if self._online is not None and loaded.get("skill_id"):
-            self._online.record_successful_loads([str(loaded["skill_id"])])
         return {
             "contents": [
                 {
@@ -338,96 +274,18 @@ class MCPServer:
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name == "search_skills":
-            query = str(arguments.get("query", "")).strip()
-            if not query:
-                raise ValueError("'query' must be a non-empty comma-separated string of keywords or short phrases")
-            category = arguments.get("category")
-            options: dict[str, Any] = {
-                "limit": int(arguments.get("limit", SkillCatalog.DEFAULT_SEARCH_LIMIT)),
-                "categories": [str(category)] if category else None,
-                "min_score": float(arguments.get("min_score", 0.32)),
-                "env": RuntimeEnvironment.detect(),
-            }
-            with self._lock:
-                before = self.catalog
-                result = before.search_skills(query, **options)
-            if self._demand and (not result["results"] or result.get("unmatched_queries")):
-                status = None
-                if self._online:
-                    status = self._online.expand(query, unmatched_queries=result.get("unmatched_queries"))
-                elif self._legacy_demand:
-                    self._legacy_demand.expand()
-                with self._lock:
-                    after = self.catalog
-                    if after is not before:
-                        result = after.search_skills(query, **options)
-                if status is not None:
-                    result["discovery"] = status
-            return result
+            return self._indexed.search(self.catalog, arguments.get("query"), limit=arguments.get("limit", 10))
 
         if name == "load_skills":
             skill_ids = arguments.get("skill_ids")
             if not isinstance(skill_ids, list):
                 raise ValueError("skill_ids must be a list of skill IDs")
-            token_budget = arguments.get("token_budget")
-            if self._online is not None:
-                view = self.catalog
-                pin_ids: list[str] = []
-                for sid in skill_ids:
-                    s = str(sid).strip()
-                    if not s:
-                        continue
-                    try:
-                        pin_ids.append(view.get_skill(s).skill_id)
-                    except KeyError:
-                        pin_ids.append(s)
-                with self._online.pin_skills(pin_ids):
-                    view = self.catalog
-                    return view.load_skills(
-                        skill_ids,
-                        token_budget=int(token_budget) if token_budget is not None else None,
-                        ensure_materialized=self._online.materialize_skill,
-                        on_loaded=self._online.record_successful_loads,
-                    )
-            return self.catalog.load_skills(
-                skill_ids,
-                token_budget=int(token_budget) if token_budget is not None else None,
-            )
+            return self._indexed.load(self.catalog, skill_ids, token_budget=arguments.get("token_budget"))
 
         if name == "load_skill_file":
-            skill_id = str(arguments.get("skill_id", ""))
-            file_path = str(arguments.get("file_path", ""))
-            offset = int(arguments.get("offset", 0))
-            max_chars = int(arguments.get("max_chars", 24000))
-            if self._online is not None:
-                view = self.catalog
-                try:
-                    sk = view.get_skill(skill_id)
-                except KeyError:
-                    sk = None
-                pin_id = sk.skill_id if sk is not None else skill_id
-                with self._online.pin_skills([pin_id]):
-                    view = self.catalog
-                    try:
-                        sk = view.get_skill(skill_id)
-                    except KeyError:
-                        sk = None
-                    if sk is not None and (not sk.materialized or not sk.skill_path or not Path(sk.skill_path).exists()):
-                        mat, err = self._online.materialize_skill(sk.skill_id, frozenset({sk.skill_id}))
-                        if err is not None or mat is None:
-                            raise ValueError(f"Failed to download/verify skill '{sk.skill_id}': {err}")
-                        view = self.catalog
-                    return view.load_skill_file(
-                        skill_id,
-                        file_path,
-                        offset=offset,
-                        max_chars=max_chars,
-                    )
-            return self.catalog.load_skill_file(
-                skill_id,
-                file_path,
-                offset=offset,
-                max_chars=max_chars,
+            return self._indexed.load_file(
+                self.catalog, str(arguments.get("skill_id", "")), str(arguments.get("file_path", "")),
+                offset=int(arguments.get("offset", 0)), max_chars=int(arguments.get("max_chars", 24000)),
             )
 
         with self._lock:

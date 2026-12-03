@@ -1,7 +1,7 @@
 # OpenSkillMapper
 
 ## Goal
-Build a universal, open-source, MCP-first engine for discovering, ranking, composing and loading trustworthy Agent Skills. Any MCP-compatible model or agent should be able to use it without depending on a specific provider, host or runtime. Optimize real task success, context efficiency, security and ease of use.
+Build a universal, open-source, MCP-first engine for discovering and loading trustworthy Agent Skills. Use the public skill index's search ordering; task interpretation, skill selection, and composition belong to the agent. Keep the integration independent of any model, host, or runtime.
 
 ## Architecture and connections
 - Keep the core local-first, deterministic, lightweight and independent of models, paid APIs and agent frameworks.

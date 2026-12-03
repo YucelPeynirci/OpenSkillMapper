@@ -63,7 +63,7 @@ def test_mcp_load_skills_by_id_and_supporting_file_pagination(tmp_path: Path) ->
         TrustedSource(source_id="local", kind="local_dir", location=str(root), trust_tier=TrustTier.VERIFIED_LOCAL),
         prefix_ids=True,
     )
-    server = MCPServer(catalog)
+    server = MCPServer(catalog, offline=True)
 
     # Load explicitly by skill_ids
     is_err, payload = _call(server, "load_skills", {"skill_ids": ["local:alpha-guide"]})
@@ -121,7 +121,7 @@ def test_mcp_load_skill_security_fail_closed(tmp_path: Path) -> None:
         TrustedSource(source_id="local", kind="local_dir", location=str(root), trust_tier=TrustTier.VERIFIED_LOCAL),
         prefix_ids=True,
     )
-    server = MCPServer(catalog)
+    server = MCPServer(catalog, offline=True)
 
     # Path traversal attempts must be rejected
     for bad_path in ["../secret.txt", "/etc/passwd", "references/../../secret.txt", "references\\spec.md", ""]:
@@ -145,7 +145,8 @@ def test_mcp_load_skill_security_fail_closed(tmp_path: Path) -> None:
 
     # Loading SKILL.md via load_skills also fails closed on tampered skill dir
     is_err, err = _call(server, "load_skills", {"skill_ids": ["local:secure-skill"]})
-    assert is_err is True
+    assert is_err is False
+    assert err["failed"][0]["error_code"] == "integrity_verification_failed"
 
     # Symlink replacement fails closed without leaking target content
     (skill_dir / "references/spec.md").unlink()
@@ -174,11 +175,11 @@ def test_mcp_ambiguous_name_requires_skill_id(tmp_path: Path) -> None:
         TrustedSource(source_id="src_b", kind="local_dir", location=str(root_b), trust_tier=TrustTier.VERIFIED_LOCAL),
         prefix_ids=True,
     )
-    server = MCPServer(catalog)
+    server = MCPServer(catalog, offline=True)
 
     is_err, err = _call(server, "load_skills", {"skill_ids": ["shared-name"]})
-    assert is_err is True
-    assert "ambiguous" in err["error"].lower()
+    assert is_err is False
+    assert err["failed"][0]["error_code"] == "not_found"
 
     is_err, ok_a = _call(server, "load_skills", {"skill_ids": ["src_a:shared-name"]})
     assert is_err is False
@@ -198,24 +199,24 @@ def test_mcp_search_skills_compact_json_and_no_path_leak(tmp_path: Path) -> None
         TrustedSource(source_id="local", kind="local_dir", location=str(root), trust_tier=TrustTier.VERIFIED_LOCAL),
         prefix_ids=True,
     )
-    server = MCPServer(catalog)
+    server = MCPServer(catalog, offline=True)
 
     resp = server.handle_request({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": {"name": "search_skills", "arguments": {"query": "compact guide"}},
+        "params": {"name": "search_skills", "arguments": {"query": "compact-guide"}},
     })
     assert resp is not None
     raw_text = resp["result"]["content"][0]["text"]
     assert "\n  " not in raw_text
     payload = json.loads(raw_text)
     item = payload["results"][0]
-    assert item["supporting_files"] == ["examples/template.md"]
+    assert "supporting_files" not in item
     assert "skill_path" not in item
     assert "content" not in item
     assert item["source"] == "local"
-    assert item["license"] == "MIT"
+    assert item["verification"] == "verified_at_ingestion"
     assert item["token_estimate"] > 0
 
 
@@ -241,16 +242,16 @@ def test_mcp_two_stage_search_load_and_supporting_file_on_demand(tmp_path: Path)
         TrustedSource(source_id="local", kind="local_dir", location=str(root), trust_tier=TrustTier.VERIFIED_LOCAL),
         prefix_ids=True,
     )
-    server = MCPServer(catalog)
+    server = MCPServer(catalog, offline=True)
 
     # Stage 1: search_skills returns metadata only (no body)
-    is_err, search_payload = _call(server, "search_skills", {"query": "internal comms 3p update"})
+    is_err, search_payload = _call(server, "search_skills", {"query": "internal-comms"})
     assert is_err is False
     ids = [s["skill_id"] for s in search_payload["results"]]
     assert ids == ["local:internal-comms"]
     assert "local:smart-lights" not in ids
     assert "content" not in search_payload["results"][0]
-    assert "examples/3p-updates.md" in search_payload["results"][0]["supporting_files"]
+    assert "supporting_files" not in search_payload["results"][0]
 
     # Stage 2: load_skills returns original verified SKILL.md without auto-loading supporting files
     is_err, load_payload = _call(server, "load_skills", {"skill_ids": ids, "token_budget": 2000})
@@ -269,13 +270,14 @@ def test_mcp_two_stage_search_load_and_supporting_file_on_demand(tmp_path: Path)
     assert is_err is False
     assert "Progress, Plans, Problems." in sf["content"]
 
-    # Tampering fails closed in both search_skills and load_skills
+    # Metadata search does not read the skill tree; load detects tampering.
     (root / "internal-comms" / "examples/3p-updates.md").write_text("TAMPERED", encoding="utf-8")
-    is_err, after_tamper = _call(server, "search_skills", {"query": "internal comms 3p update"})
+    is_err, after_tamper = _call(server, "search_skills", {"query": "internal-comms"})
     assert is_err is False
-    assert after_tamper["results"] == []
+    assert after_tamper["results"] == search_payload["results"]
     is_err, load_err = _call(server, "load_skills", {"skill_ids": ["local:internal-comms"]})
-    assert is_err is True
+    assert is_err is False
+    assert load_err["failed"][0]["error_code"] == "integrity_verification_failed"
 
 
 def test_mcp_load_skills_batch_budget_and_not_found(tmp_path: Path) -> None:
@@ -295,7 +297,7 @@ def test_mcp_load_skills_batch_budget_and_not_found(tmp_path: Path) -> None:
         TrustedSource(source_id="local", kind="local_dir", location=str(root), trust_tier=TrustTier.VERIFIED_LOCAL),
         prefix_ids=True,
     )
-    server = MCPServer(catalog)
+    server = MCPServer(catalog, offline=True)
 
     # Batch load with partial not_found and tight token_budget reports skipped_budget without truncating
     brand_tokens = catalog.get_skill("local:brand-guidelines").token_estimate

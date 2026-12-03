@@ -164,59 +164,6 @@ class RuntimeRequirements:
         }
 
 
-@dataclass(frozen=True)
-class RuntimeEnvironment:
-    """Runtime capabilities used to filter incompatible skills."""
-
-    os_name: str = "linux"  # 'linux', 'darwin', 'win32'
-    available_bins: frozenset[str] = field(default_factory=frozenset)
-    available_env: frozenset[str] = field(default_factory=frozenset)
-    available_tools: frozenset[str] = field(default_factory=frozenset)
-    strict_bins: bool = False
-    strict_env: bool = False
-
-    @classmethod
-    def detect(
-        cls,
-        *,
-        strict_bins: bool = False,
-        strict_env: bool = False,
-        available_tools: tuple[str, ...] | frozenset[str] = (),
-    ) -> "RuntimeEnvironment":
-        import os
-        import sys
-
-        os_name = sys.platform
-        if os_name.startswith("linux"):
-            os_name = "linux"
-        elif os_name == "darwin":
-            os_name = "darwin"
-        elif os_name.startswith("win"):
-            os_name = "win32"
-
-        bins: set[str] = set()
-        if strict_bins:
-            for entry in os.environ.get("PATH", "").split(os.pathsep):
-                if not entry or not os.path.isdir(entry):
-                    continue
-                try:
-                    for item in os.listdir(entry):
-                        full = os.path.join(entry, item)
-                        if os.path.isfile(full) and os.access(full, os.X_OK):
-                            bins.add(item)
-                except OSError:
-                    continue
-
-        return cls(
-            os_name=os_name,
-            available_bins=frozenset(bins),
-            available_env=frozenset(os.environ.keys()),
-            available_tools=frozenset(available_tools),
-            strict_bins=strict_bins,
-            strict_env=strict_env,
-        )
-
-
 @dataclass
 class SkillRecord:
     """Normalized, verified representation of an agent skill."""
@@ -272,40 +219,3 @@ class SkillRecord:
             "security_report": self.security_report.to_dict() if self.security_report else None,
             "materialized": self.materialized,
         }
-
-
-@dataclass(frozen=True)
-class MatchResult:
-    """Ranked skill match with transparent keyword/metadata score breakdown."""
-
-    skill: SkillRecord
-    score: float
-    bm25_score: float
-    metadata_boost: float = 0.0
-    phrase_boost: float = 0.0
-    matched_terms: tuple[str, ...] = ()
-    matched_queries: tuple[str, ...] = ()
-    eligible: bool = True
-    ineligibility_reasons: tuple[str, ...] = ()
-
-    def to_dict(self) -> dict[str, Any]:
-        data: dict[str, Any] = {
-            "skill_id": self.skill.skill_id,
-            "name": self.skill.name,
-            "description": self.skill.description,
-            "category": self.skill.category,
-            "score": round(self.score, 6),
-            "bm25_score": round(self.bm25_score, 6),
-            "metadata_boost": round(self.metadata_boost, 6),
-            "phrase_boost": round(self.phrase_boost, 6),
-            "matched_terms": list(self.matched_terms),
-            "eligible": self.eligible,
-            "ineligibility_reasons": list(self.ineligibility_reasons),
-            "license": self.skill.license_verdict.spdx_id if self.skill.license_verdict else "UNKNOWN",
-            "risk_score": self.skill.security_report.risk_score if self.skill.security_report else 100,
-            "token_estimate": self.skill.token_estimate,
-            "skill_path": self.skill.skill_path,
-        }
-        if self.matched_queries:
-            data["matched_queries"] = list(self.matched_queries)
-        return data
