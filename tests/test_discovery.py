@@ -91,7 +91,7 @@ def test_local_first_selective_admission_and_warm_cache(upstream):
     reopened = MCPServer(SkillCatalog(), discovery_config=config, cache_dir=cache)
     calls.clear()
     warm = load(reopened)
-    assert warm["coverage_ratio"] == 1 and "discovery" not in warm and not calls
+    assert warm["unmatched_queries"] == [] and "discovery" not in warm and not calls
     assert not load(reopened, "watercolor mortgage amortization calculator")["loaded_skills"]
     assert not calls
     skill, = reopened.catalog.skills

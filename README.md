@@ -17,7 +17,7 @@ Any MCP-compatible model or agent can connect to OpenSkillMapper over standard *
 | **Standard protocols only** | Agent Skills (`SKILL.md`) + MCP `stdio` and Streamable HTTP (`2025-03-26` / `2024-11-05`), plus shared CLI (`openskillmapper` / `osm`) and Python API |
 | **Trusted-source ingestion & on-demand updates** | Explicit allowlist (`local_dir` or full-SHA pinned `git_repo` with required `allowed_hosts`), `openskillmapper.lock/v1`, staged updates with automatic rollback, and on-demand discovery of newly released skills |
 | **Mandatory license & security gates** | Deterministic SPDX license policy enforcement and static scanning (`OSM-SEC-*`: prompt injection, obfuscation, malicious scripts, supply-chain hooks, symlink/binary checks) |
-| **Local-first hybrid search & composition** | Absolute-calibrated BM25 + TF-IDF n-grams + optional local embeddings; no-skill abstention, duplicate-name & marginal-coverage suppression, and section-aware token-budget loading |
+| **Deterministic keyword search** | Comma-separated keywords or short phrases, each searched independently over name/tags/triggers/description/body (BM25 + metadata + exact-phrase boosts); results merged, deduplicated and packed within a token budget; expressions with no match are reported in `unmatched_queries`. No natural-language analysis, synonyms, embeddings or LLM calls: the calling agent chooses the keywords |
 
 ---
 
@@ -38,7 +38,6 @@ pip install -e .
 
 # Optional extras
 pip install -e ".[yaml]"        # PyYAML frontmatter parser (pure-Python fallback included)
-pip install -e ".[embeddings]"  # Optional local FastEmbed dense vectors
 pip install -e ".[dev]"         # pytest test suite
 ```
 
@@ -83,7 +82,7 @@ openskillmapper mcp --db .openskillmapper/catalog.db --sources-config examples/t
 ```
 
 **MCP tools exposed by default:**
-- `get_skills`: Single-call discovery, relevance filtering, SHA-256 verification, and on-demand loading of matching `SKILL.md` bodies and supporting files within `token_budget`.
+- `get_skills`: Single-call search over comma-separated keywords/short phrases (e.g. `query="fastapi backend, postgresql"`; the agent writes the keywords), relevance filtering, `unmatched_queries` reporting, SHA-256 verification, and on-demand loading of matching `SKILL.md` bodies and supporting files within `token_budget`.
 - `load_skill_file`: Paginated, SHA-256 verified reader for additional supporting files.
 - `list_skills`: Lightweight catalog search/browse metadata (without loading bodies).
 - Optional (enabled only when configured): `refresh_skills` (`--sources-config`) and `audit_skill` (`--allow-dir`).
@@ -134,13 +133,12 @@ disable online discovery. Two config schemas are supported:
 - `openskillmapper.discovery/v1` (see `examples/discovery.json`): explicit
   `repositories` allowlist with `strict_topics` privacy and GitHub API retrieval.
 
-Only a query-only load with insufficient verified local coverage (no loaded
-skills or uncovered task facets, `coverage_ratio < 1.0`) can start an online
-lookup. Complex multi-part queries are split into distinct task facets so
-missing capabilities can be discovered and composed independently. In
+Only a query-only load where nothing loaded, or where some comma-separated
+expressions have no verified local match (`unmatched_queries`), can start an
+online lookup, and only the unmatched expressions are searched online. In
 `strict_topics` mode it shares only configured `public_topics` tokens; in
 opt-in `sanitized_terms` mode it may extract up to four sanitized words across
-uncovered facets after heuristic filtering (preserving known technical
+the unmatched expressions after heuristic filtering (preserving known technical
 terms/acronyms while filtering private CamelCase identifiers). This is NOT a
 confidentiality guarantee: private names or secrets expressed as ordinary words
 can pass the filter. Use `strict_topics` for confidential workloads. Providers
@@ -206,8 +204,8 @@ the same registry and cache also share discoveries. To disable discovery, omit t
 to remove its cached data, stop the servers and delete the `demand/` directory in that cache.
 The base catalog and its lockfile are never changed by this feature.
 
-Query-only `get_skills` searches locally first. If nothing loads or query facets are
-not fully covered, it tries at most one due source (least recently due first), then
+Query-only `get_skills` searches locally first. If nothing loads or some query expressions are
+unmatched, it tries at most one due source (least recently due first), then
 reranks in the same call if the local catalog changed. Concurrent requests can use
 the last published catalog without waiting for a network scan. Cached results are
 also available by ID and via MCP resources. Other tools do not initiate discovery.

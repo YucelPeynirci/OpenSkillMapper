@@ -102,10 +102,10 @@ class MCPServer:
     def server_instructions(self) -> str:
         return (
             f"OpenSkillMapper provides {self._catalog_summary_text()}. "
-            "Before starting a specialized task (design, themes, brand guidelines, comms, "
-            "testing, API/MCP development, documents, etc.), call `get_skills` once with a "
-            "short description of the task to retrieve verified instructions and matching "
-            "reference files in a single round trip."
+            "Before starting a specialized task, extract concise domain keywords or short phrases "
+            "and call `get_skills` once with a comma-separated `query` "
+            "(e.g. 'brand guidelines, internal comms' or 'fastapi backend, postgresql') to retrieve "
+            "verified instructions and matching reference files in a single round trip."
         )
 
     def list_tools(self) -> list[dict[str, Any]]:
@@ -114,24 +114,24 @@ class MCPServer:
             {
                 "name": "get_skills",
                 "description": (
-                    f"Retrieve verified, task-specific Agent Skills (instructions, templates, themes, "
-                    f"and matching reference files) in ONE call. Call this FIRST when a task involves "
-                    f"specialized workflows, guidelines, or formats. Catalog: {summary}. "
-                    f"Returns an empty list when no skill provides meaningful value; suppresses redundant "
-                    f"skills, selectively loads relevant sections within token_budget, re-verifies SHA-256, "
-                    f"and never executes code."
+                    f"Search and load verified Agent Skills (instructions, templates, themes, and matching "
+                    f"reference files) in ONE call using comma-separated keywords or short multi-word phrases. "
+                    f"Each comma-separated expression is searched independently; matching skills are merged, "
+                    f"deduplicated, packed within token_budget, and re-verified with SHA-256. "
+                    f"Expressions with no matches are reported in `unmatched_queries`. "
+                    f"Catalog: {summary}. Returns an empty list when no skill matches; never executes code."
                 ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "query": {
                             "type": "string",
-                            "description": "Short description of the task or domain (e.g. 'brand guidelines and 3P internal comms').",
+                            "description": "Comma-separated keywords or short search phrases (e.g. 'swiftui, pdf, security audit'). Do not pass long natural-language paragraphs.",
                         },
                         "skill_ids": {
                             "type": "array",
                             "items": {"type": "string"},
-                            "description": "Optional exact skill_id(s) already known from list_skills. Omit when searching by task description ('query').",
+                            "description": "Optional exact skill_id(s) already known from list_skills. Omit when searching by 'query'.",
                         },
                         "max_skills": {"type": "integer", "default": 3, "minimum": 1, "maximum": 8},
                         "token_budget": {"type": "integer", "default": 3000, "minimum": 400},
@@ -182,7 +182,7 @@ class MCPServer:
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "query": {"type": "string", "description": "Optional search query; omit to list catalog skills."},
+                        "query": {"type": "string", "description": "Optional comma-separated keywords or phrases; omit to list catalog skills."},
                         "category": {"type": "string", "description": "Optional category filter."},
                         "top_k": {"type": "integer", "default": 10, "minimum": 1, "maximum": 100},
                         "min_score": {"type": "number", "default": 0.28},
@@ -320,10 +320,10 @@ class MCPServer:
                 before = self.catalog
                 result = before.discover_and_load(query, **options)
             if (self._demand and options["max_skills"] > 0 and options["token_budget"] >= 100
-                    and (not result["loaded_skills"] or result["coverage_ratio"] < 1)):
+                    and (not result["loaded_skills"] or result.get("unmatched_queries"))):
                 status = None
                 if self._online:
-                    status = self._online.expand(query, missing_facets=result.get("uncovered_facets"))
+                    status = self._online.expand(query, unmatched_queries=result.get("unmatched_queries"))
                 elif self._legacy_demand:
                     self._legacy_demand.expand()
                 with self._lock:
@@ -427,10 +427,9 @@ class MCPServer:
                 cats = [str(category)] if category else None
                 if query:
                     env = RuntimeEnvironment.detect()
-                    matches = self.catalog.search(query, top_k=top_k, env=env, categories=cats)
-                    if matches:
-                        rel_floor = matches[0].score * 0.38
-                        matches = [m for m in matches if m.score >= min_score and m.score >= rel_floor]
+                    matches = self.catalog.search(
+                        query, top_k=top_k, env=env, categories=cats, min_score=min_score
+                    )
                     return {
                         "query": query,
                         "results": [self._compact_skill(m.skill, score=m.score) for m in matches],

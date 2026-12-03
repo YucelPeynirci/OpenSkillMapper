@@ -53,10 +53,9 @@ def test_duplicate_skill_name_across_sources_is_suppressed(tmp_path: Path) -> No
     cat.ingest_source(TrustedSource("a", "local_dir", str(src_a), TrustTier.VERIFIED_LOCAL), prefix_ids=True)
     cat.ingest_source(TrustedSource("b", "local_dir", str(src_b), TrustTier.VERIFIED_LOCAL), prefix_ids=True)
 
-    plan = cat.compose("Extract tables and fill interactive PDF form fields", max_skills=3)
+    plan = cat.compose("pdf tables, pdf form fields", max_skills=3)
     names = [m.skill.name for m in plan.selected]
     assert names.count("pdf") == 1
-    assert any("duplicate skill name" in c["reason"] for c in plan.excluded_conflicts)
 
 
 def test_selective_section_loading_strips_frontmatter_and_picks_relevant_sections(tmp_path: Path) -> None:

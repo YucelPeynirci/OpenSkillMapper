@@ -7,7 +7,7 @@ OpenSkillMapper is a **universal, local-first, MCP-first, Apache-2.0** engine fo
 1. **MCP-first, host-independent**: Exposes standard MCP (`stdio` and optional Streamable HTTP `2025-03-26`) plus a lightweight CLI and Python API sharing the same core. No host-specific adapters, host-specific logic, or custom protocols.
 2. **Local-first and dependency-free**: Zero mandatory third-party packages, zero paid APIs, zero background daemons, and zero mandatory LLM calls.
 3. **Mandatory deterministic trust gates**: Every skill is parsed from standard `SKILL.md` bundles, checked against an SPDX license policy, statically audited (`OSM-SEC-*`), pinned by SHA-256 content digests and immutable Git commit SHAs, and re-verified on every read.
-4. **Single-call discovery and verified loading**: `get_skills` combines hybrid search, multi-facet composition, relevance filtering, SHA-256 tamper verification, and automatic matching of supporting files within a token budget in one MCP round trip.
+4. **Single-call discovery and verified loading**: `get_skills` combines per-expression keyword search over comma-separated queries, merging/deduplication, relevance filtering, SHA-256 tamper verification, and automatic matching of supporting files within a token budget in one MCP round trip.
 5. **On-demand discovery of updates**: Trusted Git sources can be checked on demand (`check-updates` / `update` / optional `refresh_skills` MCP tool) with staged verification and automatic rollback.
 6. **Opt-in discovery on misses**: `discovery.py` queries public metadata with one operator-approved topic, materializes selected packages from allowed repositories, and publishes verified SQLite snapshots. The CLI and MCP reuse the same local ranking and loading pipeline.
 
@@ -21,8 +21,8 @@ src/openskillmapper/
 ├── sources.py         # Trusted local/Git source sync, full-SHA pinning, allowed_hosts validation, on-demand update discovery
 ├── license_gate.py    # SPDX license normalization & policy gate
 ├── security_gate.py   # Deterministic multi-category static security scanner across SKILL.md + supporting files
-├── index.py           # Absolute-calibrated BM25 + TF-IDF n-gram hybrid index, runtime eligibility, optional local dense embedder
-├── composer.py        # Clause-aware composition, no-skill abstention, duplicate/marginal-coverage suppression, conflict checks
+├── index.py           # Deterministic BM25 + metadata + phrase keyword index, runtime eligibility
+├── composer.py        # Independent per-expression search, merge/dedup, unmatched-query reporting, conflict checks, token budget
 ├── catalog.py         # High-level orchestration: ingest, verify, search, compose, discover_and_load, verified file reads
 ├── installer.py       # Atomic, receipt-tracked local directory install/uninstall and portable JSON bundle export
 ├── mcp_server.py      # Zero-dependency MCP JSON-RPC 2.0 server (stdio and optional Streamable HTTP)
@@ -59,4 +59,3 @@ Local SQLite Catalog (FTS5 BM25 + Subword TF-IDF + Provenance Manifest)
 | Skill format | Agent Skills (`agentskills.io`) | Open Spec | Standard conformance | Universal cross-agent portability |
 | Transport & RPC | Model Context Protocol (`2025-03-26` / `2024-11-05`) | Open Spec | Standard conformance | Any MCP client connects with zero custom protocol |
 | YAML parsing | `PyYAML` (optional) + built-in safe subset parser | MIT | Optional dependency | Core works with zero third-party packages |
-| Dense embeddings | `fastembed` / `numpy` (optional) | Apache-2.0 / BSD-3-Clause | Optional pluggable adapter | Keeps default install lightweight |

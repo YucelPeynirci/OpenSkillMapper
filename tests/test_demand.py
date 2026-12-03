@@ -99,7 +99,7 @@ def test_same_call_retrieval_reopen_abstention_and_deduplication(upstream):
                                      trust_tier=TrustTier.VERIFIED_LOCAL), prefix_ids=True)
     assert [s.skill_id for s in open_server(config, cache, base).catalog.skills] == ["local:watercolor-glazing"]
     calls.clear()
-    assert request(open_server(config, cache, base))["coverage_ratio"] == 1
+    assert request(open_server(config, cache, base))["unmatched_queries"] == []
     assert not calls
 
 

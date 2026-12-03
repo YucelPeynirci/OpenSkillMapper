@@ -14,7 +14,7 @@ from typing import Any, Iterable
 
 from openskillmapper.composer import compose_skills
 from openskillmapper.installer import InstallError, skill_is_intact, verify_skill_files
-from openskillmapper.index import DenseEmbedder, HybridSkillIndex, capability_terms, tokenize
+from openskillmapper.index import HybridSkillIndex, extract_keywords, tokenize
 from openskillmapper.license_gate import evaluate_license
 from openskillmapper.models import (
     CompositionPlan,
@@ -52,22 +52,28 @@ class _VerifiedIndex:
         self._is_usable = is_usable
         self._online_ids = online_ids
 
-    def covered_capability_terms(self, skill_id: str, terms: Iterable[str]) -> set[str]:
-        return self._index.covered_capability_terms(skill_id, terms)
-
     def search(self, query: str, *, top_k: int = 8, **kwargs: Any) -> list[MatchResult]:
         total = len(self._index)
         n = max(1, top_k)
-        terms = set(capability_terms(query)) if self._online_ids else set()
         while True:
             results = self._index.search(query, top_k=n, **kwargs)
             good = []
             for match in results:
                 skill = match.skill
                 if skill.skill_id in self._online_ids:
-                    metadata = set(tokenize(f"{skill.name} {skill.description}", include_stems=True))
-                    min_hits = 2 if len(terms) >= 3 else 1
-                    if not terms or len(terms & metadata) < min_hits:
+                    metadata = set(tokenize(
+                        f"{skill.name} {skill.description} {' '.join(skill.tags)} {' '.join(skill.triggers)}",
+                        include_stems=True,
+                    ))
+                    exprs = match.matched_queries or (query,)
+                    ok = False
+                    for expr in exprs:
+                        terms = set(extract_keywords(expr))
+                        min_hits = 2 if len(terms) >= 3 else 1
+                        if terms and len(terms & metadata) >= min_hits:
+                            ok = True
+                            break
+                    if not ok:
                         continue
                 if self._is_usable(skill):
                     good.append(match)
@@ -128,11 +134,10 @@ class SkillCatalog:
         *,
         license_policy: LicensePolicy | None = None,
         max_risk_score: int = 25,
-        embedder: DenseEmbedder | None = None,
     ) -> None:
         self.license_policy = license_policy or LicensePolicy()
         self.max_risk_score = max_risk_score
-        self.index = HybridSkillIndex(embedder=embedder)
+        self.index = HybridSkillIndex()
         self._rejected: list[RejectedSkill] = []
         self._sources: dict[str, TrustedSource] = {}
         self._online_ids: frozenset[str] = frozenset()
@@ -290,14 +295,16 @@ class SkillCatalog:
         env: RuntimeEnvironment | None = None,
         include_ineligible: bool = False,
         categories: Iterable[str] | None = None,
+        min_score: float = 0.32,
     ) -> list[MatchResult]:
-        """Hybrid search. Skills modified after verification are never returned."""
+        """Keyword, metadata, and phrase search. Tampered skills are never returned."""
         return self._verified_index().search(
             query,
             top_k=top_k,
             env=env,
             include_ineligible=include_ineligible,
             categories=categories,
+            min_score=min_score,
         )
 
     def compose(
@@ -308,7 +315,6 @@ class SkillCatalog:
         token_budget: int = 4000,
         env: RuntimeEnvironment | None = None,
         min_score: float = 0.32,
-        min_relative_score: float = 0.55,
         enforce_raw_budget: bool = True,
     ) -> CompositionPlan:
         return compose_skills(
@@ -318,7 +324,6 @@ class SkillCatalog:
             token_budget=token_budget,
             env=env,
             min_score=min_score,
-            min_relative_score=min_relative_score,
             enforce_raw_budget=enforce_raw_budget,
         )
 
@@ -616,19 +621,17 @@ class SkillCatalog:
         max_skills: int = 3,
         token_budget: int = 3000,
         min_score: float = 0.32,
-        min_relative_score: float = 0.55,
         env: RuntimeEnvironment | None = None,
         auto_load_supporting_files: bool = True,
         max_supporting_files_per_skill: int = 1,
     ) -> dict[str, Any]:
-        """Discover, verify, and load relevant skills (and matched supporting files) in one call."""
+        """Search comma-separated keyword/phrase queries, verify, and load matching skills in one call."""
         plan = self.compose(
             query,
             max_skills=max_skills,
             token_budget=token_budget,
             env=env,
             min_score=min_score,
-            min_relative_score=min_relative_score,
             enforce_raw_budget=False,
         )
         char_budget = max(0, token_budget * 4)
@@ -682,6 +685,8 @@ class SkillCatalog:
                 "token_estimate": loaded.get("token_estimate", match.skill.token_estimate),
                 "content": content,
             }
+            if match.matched_queries:
+                entry["matched_queries"] = list(match.matched_queries)
             if truncated:
                 entry["truncated"] = True
             if auto_files:
@@ -692,16 +697,14 @@ class SkillCatalog:
                     entry["supporting_files_count"] = len(other_sf)
             loaded_skills.append(entry)
 
-        payload: dict[str, Any] = {
+        return {
             "query": query,
+            "queries": list(plan.queries),
             "token_budget": token_budget,
             "total_tokens": loaded_chars_total // 4,
-            "coverage_ratio": round(plan.coverage_ratio, 4),
             "loaded_skills": loaded_skills,
+            "unmatched_queries": list(plan.unmatched_queries),
         }
-        if plan.uncovered_facets:
-            payload["uncovered_facets"] = list(plan.uncovered_facets)
-        return payload
 
     def stats(self) -> dict[str, Any]:
         """Return summary statistics for the verified catalog."""
@@ -793,15 +796,10 @@ class SkillCatalog:
         return path
 
     @classmethod
-    def load_sqlite(
-        cls,
-        db_path: Path | str,
-        *,
-        embedder: DenseEmbedder | None = None,
-    ) -> "SkillCatalog":
+    def load_sqlite(cls, db_path: Path | str) -> "SkillCatalog":
         """Load a previously persisted verified catalog from SQLite."""
         path = Path(db_path).expanduser().resolve()
-        catalog = cls(embedder=embedder)
+        catalog = cls()
         conn = sqlite3.connect(str(path))
         try:
             rows = conn.execute("SELECT body, payload_json FROM skills").fetchall()

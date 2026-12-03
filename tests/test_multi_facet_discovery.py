@@ -13,7 +13,7 @@ import pytest
 
 from openskillmapper import discovery
 from openskillmapper.catalog import SkillCatalog
-from openskillmapper.composer import compose_skills, extract_task_facets
+from openskillmapper.composer import compose_skills
 from openskillmapper.discovery import (
     DiscoveryError,
     OnlineDiscovery,
@@ -108,12 +108,11 @@ def test_small_catalog_idf_and_ly_stemming(tmp_path):
 
     plan_hit = compose_skills(catalog.index, "inspect UI visually")
     assert len(plan_hit.selected) == 1
-    assert plan_hit.coverage_ratio == 1.0
-    assert plan_hit.uncovered_facets == ()
+    assert plan_hit.unmatched_queries == ()
 
     plan_miss = compose_skills(catalog.index, "configure kubernetes ingress helm chart")
     assert plan_miss.selected == ()
-    assert plan_miss.coverage_ratio == 0.0
+    assert plan_miss.unmatched_queries == ("configure kubernetes ingress helm chart",)
 
 
 def test_network_rejects_oversized_content_length_before_reading():
@@ -207,16 +206,13 @@ def test_multi_facet_raw_first_agents_layout_and_mcp_coverage(tmp_path, monkeypa
     monkeypatch.setattr(discovery._Network, "get", fake_get)
 
     server = MCPServer(SkillCatalog(), discovery_config=cfg, cache_dir=tmp_path / "cache")
-    query = "Build a FastAPI backend with PostgreSQL migrations and audit security vulnerabilities."
-    facets = extract_task_facets(query)
-    assert len(facets) == 2
+    query = "fastapi backend postgresql, security audit vulnerabilities"
 
     payload = _mcp_get_skills(server, query, token_budget=3000)
     loaded_names = {item["name"] for item in payload["loaded_skills"]}
     assert "fastapi-backend" in loaded_names
     assert "security-auditor" in loaded_names
-    assert payload["coverage_ratio"] == 1.0
-    assert "uncovered_facets" not in payload
+    assert payload["unmatched_queries"] == []
     # Raw-first should have avoided downloading full repo archives entirely.
     assert archive_hits == []
     assert any(t in searched_terms for t in ("fastapi", "postgresql"))
@@ -334,15 +330,15 @@ def test_failed_discovery_does_not_block_subsequent_retry_for_uncovered_facet(tm
 
     # First call fails to find anything; must not poison discovery cache for a different facet call.
     attempt["n"] = 1
-    first = online.expand("inspect UI visually", missing_facets=["inspect UI visually"])
+    first = online.expand("inspect UI visually", unmatched_queries=["inspect UI visually"])
     assert first["status"] != "updated"
     assert online.index_stats()["admitted"] == 0
 
     # Second call with a distinct facet set succeeds (not poisoned by first call's miss).
     attempt["n"] = 2
     second = online.expand(
-        "Build an iOS app and inspect UI visually",
-        missing_facets=["Build an iOS app", "inspect UI visually"],
+        "ios app, inspect UI visually",
+        unmatched_queries=["ios app", "inspect UI visually"],
     )
     assert second["status"] == "updated"
     cat = online.local_view(SkillCatalog())

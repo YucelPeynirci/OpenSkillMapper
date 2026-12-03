@@ -271,12 +271,17 @@ Containerize and ship services.
     assert all(hit.skill.name != "docker-ops" for hit in docker_hits)
 
     # Multi-facet composition: should pick browser-qa + audio-qa and exclude conflicting selenium-legacy
-    plan = catalog.compose("verify web app in playwright browser and validate game audio sfx", max_skills=3, env=env)
+    plan = catalog.compose("playwright browser, game audio sfx", max_skills=3, env=env)
     selected_names = [m.skill.name for m in plan.selected]
     assert "browser-qa" in selected_names
     assert "audio-qa" in selected_names
     assert "selenium-legacy" not in selected_names
-    assert plan.coverage_ratio >= 0.9
+    assert plan.unmatched_queries == ()
+
+    # Keyword expressions: each is searched independently, and unmatched ones are reported.
+    kw_plan = catalog.compose("playwright, game audio, kubernetes", max_skills=3, env=env)
+    assert {m.skill.name for m in kw_plan.selected} >= {"browser-qa", "audio-qa"}
+    assert kw_plan.unmatched_queries == ("kubernetes",)
 
     # Integrity verification passes before tampering, fails after tampering
     integrity = catalog.verify_on_disk_integrity()

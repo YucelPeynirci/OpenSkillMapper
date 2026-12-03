@@ -135,8 +135,7 @@ class SnapshotView:
                         online_ids.add(skill.skill_id)
         view = base
         if changed or len(records) != len(base.skills):
-            view = SkillCatalog(license_policy=base.license_policy, max_risk_score=base.max_risk_score,
-                                embedder=base.index._embedder)
+            view = SkillCatalog(license_policy=base.license_policy, max_risk_score=base.max_risk_score)
             view.index.add_many(records.values())
             view._online_ids = frozenset(online_ids)
         self._view, self._view_key = view, key if complete else None

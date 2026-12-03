@@ -23,9 +23,8 @@ import zipfile
 
 from . import __version__
 from .catalog import SkillCatalog
-from .composer import extract_task_facets
 from .demand import SnapshotView
-from .index import tokenize
+from .index import parse_queries, tokenize
 from .license_gate import _LICENSE_FILENAMES
 from .models import LicensePolicy, TrustedSource, TrustTier
 from .parser import SKILL_FILENAMES, parse_yaml_subset
@@ -1085,35 +1084,23 @@ class OnlineDiscovery(SnapshotView):
             return _extract_sanitized_terms(query, max_terms=max_terms)
         return []
 
-    def _resolve_facet_terms(
-        self, query: str, *, missing_facets: Sequence[str] | None = None
+    def _resolve_query_terms(
+        self, query: str, *, unmatched_queries: Sequence[str] | None = None
     ) -> list[tuple[str, list[str]]]:
-        if missing_facets:
-            facets = [f.strip() for f in missing_facets if isinstance(f, str) and f.strip()][:_MAX_FACETS]
+        if unmatched_queries:
+            expressions = [q.strip() for q in unmatched_queries if isinstance(q, str) and q.strip()][:_MAX_FACETS]
         else:
-            facets = list(extract_task_facets(query))[:_MAX_FACETS]
-        if not facets:
-            facets = [query]
+            expressions = list(parse_queries(query, max_queries=_MAX_FACETS))
+        if not expressions:
+            expressions = [query]
 
-        per_facet_limit = 2
+        per_expr_limit = 2
         seen_terms: set[str] = set()
         resolved: list[tuple[str, list[str]]] = []
-        for facet in facets:
+        for expr in expressions:
             if len(seen_terms) >= _MAX_SEARCH_TERMS:
                 break
-            raw_terms = self._resolve_terms(facet, max_terms=4)
-            if len(raw_terms) > per_facet_limit and self.query_privacy == "sanitized_terms":
-                # Prefer mid-clause proper nouns / tech acronyms (e.g. Kubernetes, React, FastAPI)
-                # over generic lowercase modifiers when choosing search terms for a facet.
-                words = [w.rstrip(".!?") for w in re.findall(r"[^\s,;:()\[\]{}'`\"]+", facet[:2048])]
-                proper = {
-                    w.lower()
-                    for idx, w in enumerate(words)
-                    if (idx > 0 and w[:1].isupper()) or any(c.isupper() for c in w[1:])
-                }
-                raw_terms = sorted(raw_terms, key=lambda t: (t not in proper, raw_terms.index(t)))[:per_facet_limit]
-            else:
-                raw_terms = raw_terms[:per_facet_limit]
+            raw_terms = self._resolve_terms(expr, max_terms=per_expr_limit)
             unique_terms: list[str] = []
             for term in raw_terms:
                 if term not in seen_terms:
@@ -1122,7 +1109,7 @@ class OnlineDiscovery(SnapshotView):
                     if len(seen_terms) >= _MAX_SEARCH_TERMS:
                         break
             if unique_terms:
-                resolved.append((facet, unique_terms))
+                resolved.append((expr, unique_terms))
 
         if not resolved:
             fallback = self._resolve_terms(query, max_terms=2)
@@ -1334,9 +1321,9 @@ class OnlineDiscovery(SnapshotView):
         except (OSError, sqlite3.Error):
             return {"repos": 0, "skills": 0, "admitted": 0, "http_cache": 0}
 
-    def expand(self, query: str, *, missing_facets: Sequence[str] | None = None) -> dict:
+    def expand(self, query: str, *, unmatched_queries: Sequence[str] | None = None) -> dict:
         query_tokens = set(tokenize(query[:8192], include_stems=False))
-        facet_terms = self._resolve_facet_terms(query, missing_facets=missing_facets)
+        facet_terms = self._resolve_query_terms(query, unmatched_queries=unmatched_queries)
         all_terms = [term for _, ts in facet_terms for term in ts]
         net = _Network()
         try:

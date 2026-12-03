@@ -145,10 +145,12 @@ def _cmd_compose(args: argparse.Namespace) -> int:
     else:
         print(
             f"Composition for {plan.query!r}: {len(plan.selected)} skills, "
-            f"tokens={plan.total_tokens}/{plan.token_budget}, coverage={plan.coverage_ratio:.2f}"
+            f"tokens={plan.total_tokens}/{plan.token_budget}"
         )
         for idx, m in enumerate(plan.selected, start=1):
             print(f"  {idx}. {m.skill.name} (score={m.score:.3f}, tokens={m.skill.token_estimate})")
+        if plan.unmatched_queries:
+            print(f"  Unmatched queries: {', '.join(plan.unmatched_queries)}")
         if plan.excluded_conflicts:
             print(f"  Excluded conflicts: {len(plan.excluded_conflicts)}")
         if plan.excluded_budget:
@@ -171,8 +173,8 @@ def _cmd_load(args: argparse.Namespace) -> int:
     )
     payload = local.discover_and_load(args.query, **options)
     if (discovery and args.max_skills > 0 and args.token_budget >= 100
-            and (not payload["loaded_skills"] or payload["coverage_ratio"] < 1)):
-        status = discovery.expand(args.query, missing_facets=payload.get("uncovered_facets"))
+            and (not payload["loaded_skills"] or payload.get("unmatched_queries"))):
+        status = discovery.expand(args.query, unmatched_queries=payload.get("unmatched_queries"))
         updated = discovery.local_view(catalog)
         if updated is not local:
             payload = updated.discover_and_load(args.query, **options)
@@ -189,6 +191,8 @@ def _cmd_load(args: argparse.Namespace) -> int:
             extras = list((sk.get("loaded_files") or {}).keys())
             extra_note = f", loaded_files={extras}" if extras else ""
             print(f"  {idx}. {sk['skill_id']} (score={sk['score']}, chars={len(sk['content'])}{extra_note})")
+        if payload.get("unmatched_queries"):
+            print(f"Unmatched queries: {', '.join(payload['unmatched_queries'])}")
         if "discovery" in payload:
             print("Discovery: " + json.dumps(payload["discovery"], sort_keys=True))
     return 0
@@ -452,8 +456,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_in.set_defaults(func=_cmd_ingest)
 
     # search
-    p_se = sub.add_parser("search", help="Search verified skills with hybrid retrieval.")
-    p_se.add_argument("query", help="Task or capability query.")
+    p_se = sub.add_parser("search", help="Search verified skills by keyword or phrase expressions.")
+    p_se.add_argument("query", help="Comma-separated keywords or short search phrases.")
     p_se.add_argument("--db", default=DEFAULT_DB_PATH)
     p_se.add_argument("--top-k", type=int, default=5)
     p_se.add_argument("--strict-bins", action="store_true")
@@ -464,8 +468,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_se.set_defaults(func=_cmd_search)
 
     # compose
-    p_co = sub.add_parser("compose", help="Compose a conflict-free, token-budgeted skill pack for a task.")
-    p_co.add_argument("query", help="Multi-step or single-step task description.")
+    p_co = sub.add_parser("compose", help="Merge and budget-pack matching skills for comma-separated queries.")
+    p_co.add_argument("query", help="Comma-separated keywords or short search phrases.")
     p_co.add_argument("--db", default=DEFAULT_DB_PATH)
     p_co.add_argument("--max-skills", type=int, default=4)
     p_co.add_argument("--token-budget", type=int, default=4000)
@@ -475,11 +479,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_co.add_argument("--format", default="text", choices=["text", "json"])
     p_co.set_defaults(func=_cmd_compose)
 
-    # load (single-call discover + verified load)
-    p_ld = sub.add_parser("load", help="Discover, verify, and load relevant skills + matched supporting files in one step.")
-    p_ld.add_argument("query", help="Task query.")
+    # load (single-call search + verified load)
+    p_ld = sub.add_parser("load", help="Search, verify, and load matching skills + supporting files in one step.")
+    p_ld.add_argument("query", help="Comma-separated keywords or short search phrases.")
     p_ld.add_argument("--db", default=DEFAULT_DB_PATH)
-    p_ld.add_argument("--discovery-config", help="Opt in to query-driven public discovery on coverage misses.")
+    p_ld.add_argument("--discovery-config", help="Opt in to query-driven public discovery for unmatched queries.")
     p_ld.add_argument("--cache-dir", default=DEFAULT_CACHE_DIR)
     p_ld.add_argument("--max-skills", type=int, default=3)
     p_ld.add_argument("--token-budget", type=int, default=3000)

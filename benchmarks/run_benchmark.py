@@ -529,7 +529,7 @@ def format_markdown_report(results: dict[str, Any]) -> str:
         "",
         "## Methodology & Honest Limitations",
         "- All baselines run locally on the exact same dataset with zero paid API keys for full reproducibility.",
-        "- `SkillCorpus-Style` models the published 2-level taxonomy routing + lexical baseline without security/license/eligibility gates. Cloud-hosted dense embedding pipelines (e.g., OpenAI/BGE-large rerankers) can outperform zero-API lexical/subword retrieval on pure semantic paraphrases with zero lexical overlap; OpenSkillMapper supports an optional pluggable local `DenseEmbedder` (`pip install openskillmapper[embeddings]`) for those workloads.",
+        "- `SkillCorpus-Style` models the published 2-level taxonomy routing + lexical baseline without security/license/eligibility gates. Cloud-hosted dense embedding pipelines (e.g., OpenAI/BGE-large rerankers) can outperform zero-API lexical/subword retrieval on pure semantic paraphrases with zero lexical overlap; OpenSkillMapper is keyword-only by design: the calling agent supplies the keywords, so paraphrase-only queries are expected to abstain.",
     ])
     return "\n".join(lines) + "\n"
 
