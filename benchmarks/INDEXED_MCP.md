@@ -1,26 +1,20 @@
-# Indexed MCP benchmark (0.11.0)
+# Indexed MCP benchmark (0.12.0)
 
-Measured December 3, 2026, with the live public skills.sh endpoint. [`indexed_mcp.py`](indexed_mcp.py) sends JSON-RPC requests to the real `osm mcp` stdio process. Each query had three cold runs with fresh SQLite caches, immediately followed by a warm repeat. The result limit was five. Elapsed time includes MCP round-trip and provider time, not process startup. Network numbers count response bodies read by the mapper, not request headers, TLS overhead, or GitHub package traffic.
-
-| Query | Cold median | Warm median | Cold requests | Cold body bytes (range) | First result (name/ID relevance check) |
-| --- | ---: | ---: | ---: | ---: | --- |
-| CSS | 683 ms | 3.05 ms | 1 | 1,220–1,226 | `heygen-com/hyperframes/css-animations` — CSS animations |
-| SwiftUI | 629 ms | 3.04 ms | 1 | 1,165–1,168 | `expo/skills/expo-ui-swiftui` — Expo's SwiftUI integration |
-| Playwright | 643 ms | 3.05 ms | 1 | 1,262–1,265 | `microsoft/playwright-cli/playwright-cli` — Playwright CLI |
-| PostgreSQL | 750 ms | 3.05 ms | 1 | 1,270–1,273 | `github/awesome-copilot/postgresql-optimization` — PostgreSQL tuning |
-| accessibility audit | 645 ms | 3.14 ms | 1 | 1,135–1,139 | `squirrelscan/skills/accessibility-audit` — accessibility audits |
-| CSS, SwiftUI, Playwright, PostgreSQL | 3,063 ms | 10.13 ms | 4 | 4,920–4,924 | First four results covered all four expressions |
-
-All 18 warm calls made **zero** upstream requests and read **zero** response bytes. Cold hits included install counts; the endpoint provided no descriptions or token estimates in this sample. Those fields were returned as `null`, not estimated from the titles. The first results matched the topics by name/ID; this small spot check is not a labeled retrieval evaluation, a security assessment, or a measure of autonomous agent task success. Rankings, availability, and cold latency can change; one Playwright cold run took 2.08 s.
-
-## Verified mixed batch
-
-The live mixed batch took 11.90 s. `openai/skills/playwright` and `cloudflare/skills/wrangler` passed and returned 3,771 and 11,813 original characters, respectively. `supabase/agent-skills/supabase-postgres-best-practices` hit `package_quota`, and `example/not-trusted/no-skill` returned `untrusted_source`; neither rejection stopped another item. A fresh offline process returned both verified originals with identical content and hashes in 29.33 ms from the same cache. Fixture tests separately exercise tampering, license and static-audit rejections, Git blob mismatch, unsafe paths, and LFU eviction/usage.
-
-Run from the project root:
+Run against a wheel installed in an isolated virtual environment:
 
 ```sh
-python benchmarks/indexed_mcp.py --cli /path/to/isolated/osm --samples 3
+python benchmarks/indexed_mcp.py --cli /path/to/venv/bin/osm --samples 3
 ```
 
-Earlier local-scoring and discovery benchmark reports are historical. Their harnesses and source are reproducible from the relevant Git revisions, not from 0.11.0.
+The harness sends JSON-RPC requests to the real `osm mcp` stdio process. Each search query uses a fresh cache, then repeats the exact query against the warm cache. The result limit is five. The harness checks identical search metadata and zero requests or response bytes on each warm repeat.
+
+The live mixed batch uses no source manifest. Its two expected verified packages are `mattpocock/skills/tdd` and `microsoft/playwright-cli/playwright-cli`. The scanner should reject `squirrelscan/skills/accessibility-audit`, and the package size/file limit should reject `currents-dev/playwright-best-practices-skill/playwright-best-practices`. These are tests of loader behavior against live public data, not a designation that an upstream package is malicious. Each rejection must carry its own reason and must not block the next entry. After restarting the process in online and offline modes, the verified entries must match in full, including pinned revisions, content, and hashes, without making upstream requests.
+
+The JSON report includes elapsed MCP round-trip time (excluding startup), requests, and response-body bytes read by the application. These are not wire-traffic counts: they exclude HTTP headers, TLS overhead, and unread response bodies. The load trace observes the installed loader's counters and does not change the MCP contract. Live ranking, latency, package revisions, and audit outcomes can change. This is not a labeled retrieval or autonomous agent evaluation.
+
+See the [historical v0.11 benchmark](https://github.com/YucelPeynirci/OpenSkillMapper/blob/5b9f58b/benchmarks/INDEXED_MCP.md) for the earlier search and allowlist-based load measurements.
+## Recorded run (one sample, isolated 0.12.0 wheel, live public data)
+
+Search (cold fresh cache / warm cache; one request and about 1.1-1.3 KB of response bodies per cold query, zero on warm): CSS 976/17 ms, SwiftUI 1090/17 ms, Playwright 943/17 ms, PostgreSQL 775/17 ms, accessibility audit 506/17 ms, four-topic query 2184/57 ms (4 requests, 4927 bytes cold).
+
+Mixed load of four unlisted repositories: cold 28.6 s, 35 GitHub/index requests, 318,658 response-body bytes for the whole batch. Verified: `mattpocock/skills/tdd` and `microsoft/playwright-cli/playwright-cli`. Rejected with individual reasons: `squirrelscan/skills/accessibility-audit` (`security_rejected`, OSM-SEC-001) and `currents-dev/playwright-best-practices-skill/playwright-best-practices` (`package_quota`). Warm and offline-restart replays returned identical entries with 0 requests and 0 bytes (22 ms and 19 ms). Pinned revisions are current default-branch commits at run time and will change.

@@ -7,10 +7,10 @@ Build a universal, open-source, MCP-first engine for discovering and loading tru
 - Keep the core local-first, deterministic, lightweight and independent of models, paid APIs and agent frameworks.
 - Use the Agent Skills standard (`SKILL.md` and supporting files). Provide single-call discovery, composition and verified on-demand content loading over standard MCP (`stdio` and optional Streamable HTTP).
 - Retain a lightweight CLI and Python API sharing the same core. Do not add host-specific adapters (e.g. Hermes/OpenClaw), host-specific logic or custom protocols; prefer established standards (Agent Skills + MCP).
-- Support on-demand discovery of newly released skills and updates from trusted sources. Make installation, connection and removal straightforward. No background services, mandatory LLM calls, telemetry or embedding models.
+- Support on-demand discovery of newly released skills and updates from public GitHub repositories. Make installation, connection and removal straightforward. No background services, mandatory LLM calls, telemetry or embedding models.
 
 ## Trust and quality
-- Accept skills only from explicitly trusted sources with verified open-source licenses and immutable revisions for remote Git sources. Verify integrity at use/install time; fail closed on invalid or unsafe content. Static analysis is not a security guarantee.
+- Verify indexed remote packages individually from canonical public GitHub sources, with open-source licenses and immutable commit pins. Keep explicit local-catalog ingestion and synchronization separately configurable. Verify integrity at use/install time; fail closed on invalid or unsafe content. Static analysis is not a security guarantee.
 - Load only relevant instructions and supporting files. Never execute upstream code automatically.
 - Keep the implementation and documentation small. Test security boundaries, compatibility and real tasks. Measure autonomous MCP usage separately from explicitly instructed usage, distinguish unused-MCP runs from skill-assisted runs, and report benchmark limitations honestly.
 

@@ -1,11 +1,13 @@
 """Regression coverage for the two-stage indexed MCP and its existing LFU policy."""
 from __future__ import annotations
 
+from email.message import Message
 import hashlib
 import io
 import json
 from pathlib import Path
 import sqlite3
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -13,8 +15,6 @@ import pytest
 from openskillmapper import discovery
 from openskillmapper.catalog import SkillCatalog
 from openskillmapper.mcp_server import MCPServer
-from openskillmapper.models import TrustedSource, TrustTier
-from openskillmapper.sources import save_trusted_sources
 
 REPO = 'example/skills'
 REV = 'a' * 40
@@ -34,11 +34,9 @@ class Response(io.BytesIO):
 
 
 @pytest.fixture
-def upstream(tmp_path, monkeypatch):
-    config = tmp_path / 'sources.json'
-    save_trusted_sources([TrustedSource('example', 'git_repo', f'https://github.com/{REPO}.git',
-                                        TrustTier.PINNED_GIT, pinned_revision=REV, subpath='skills',
-                                        allowed_hosts=('github.com',))], config)
+def upstream(monkeypatch):
+    repository = {'full_name': REPO.upper(), 'visibility': 'public', 'private': False, 'default_branch': 'release/main'}
+    head = {'name': 'release/main', 'commit': {'sha': REV, 'commit': {'tree': {'sha': TREE}}}}
     packages = {
         'skills/alpha/SKILL.md': markdown('alpha'),
         'skills/alpha/references/note.md': b'Read the style guide.\n',
@@ -66,10 +64,14 @@ def upstream(tmp_path, monkeypatch):
             term = parse_qs(url.query)['q'][0]
             return Response(json.dumps({'skills': queries[term]} if term in queries else {'unexpected': []}).encode())
         assert url.netloc == 'api.github.com'
+        if url.path == '/repos/example/missing':
+            raise HTTPError(request.full_url, 404, 'Not found', Message(), None)
+        if url.path == f'/repos/{REPO}':
+            return Response(json.dumps(repository).encode())
         assert url.path.startswith(f'/repos/{REPO}/')
         rel = url.path.removeprefix(f'/repos/{REPO}/')
-        if rel == f'commits/{REV}':
-            return Response(json.dumps({'sha': REV, 'commit': {'tree': {'sha': TREE}}}).encode())
+        if rel == 'branches/release%2Fmain':
+            return Response(json.dumps(head).encode())
         entries = []
         by_hash = {}
         for path, data in packages.items():
@@ -86,11 +88,16 @@ def upstream(tmp_path, monkeypatch):
         open = staticmethod(handle)
 
     monkeypatch.setattr(discovery, 'build_opener', lambda *_: Opener())
-    return config, packages, calls
+    return packages, calls, repository, head
 
 
-def make_server(tmp_path, config, **opts):
-    return MCPServer(SkillCatalog(), cache_dir=tmp_path / 'cache', sources_config=config, **opts)
+def make_server(tmp_path, **opts):
+    return MCPServer(SkillCatalog(), cache_dir=tmp_path / 'cache', **opts)
+
+
+def blob_path(data):
+    sha = hashlib.sha1(f'blob {len(data)}\0'.encode() + data).hexdigest()
+    return f'/repos/{REPO}/git/blobs/{sha}'
 
 
 def load(server, *slugs, **args):
@@ -105,8 +112,8 @@ def cache_rows(server):
 
 
 def test_search_passes_literal_expressions_provider_order_cache_and_nulls(tmp_path, upstream):
-    config, _, calls = upstream
-    server = make_server(tmp_path, config)
+    _, calls, _, _ = upstream
+    server = make_server(tmp_path)
     args = {'query': ' CSS layout , SwiftUI, CSS layout', 'limit': 4}
     result = server.call_tool('search_skills', args)
     assert [parse_qs(url.query)['q'][0] for url in calls] == ['CSS layout', 'SwiftUI']
@@ -116,7 +123,7 @@ def test_search_passes_literal_expressions_provider_order_cache_and_nulls(tmp_pa
     assert alpha['description'] is None and alpha['token_estimate'] is None and alpha['installs'] == 2
     assert gamma['description'] == 'SwiftUI guide' and gamma['token_estimate'] == 500 and gamma['installs'] is None
     assert result['network']['requests'] == 2 and result['network']['response_bytes'] > 0
-    warm = make_server(tmp_path, config).call_tool('search_skills', args)
+    warm = make_server(tmp_path).call_tool('search_skills', args)
     assert warm['results'] == result['results']
     assert warm['network'] == {'requests': 0, 'response_bytes': 0, 'cache_hits': 2}
     assert len(calls) == 2 and cache_rows(server) == {}
@@ -127,24 +134,41 @@ def test_search_passes_literal_expressions_provider_order_cache_and_nulls(tmp_pa
 
 
 def test_mixed_batch_license_security_source_hash_and_original_content(tmp_path, upstream):
-    config, packages, calls = upstream
-    server = make_server(tmp_path, config)
-    result = load(server, 'bad-license', 'alpha', 'bad-security', 'bad-blob', 'bad-file', 'out-of-scope', 'beta', 'alpha')
+    packages, calls, _, head = upstream
+    # Ancestor evidence is included; an unrelated large file is metadata only.
+    packages['LICENSE'] = b'MIT License\nPermission is hereby granted, free of charge.\n'
+    packages['unrelated.bin'] = b'x' * (discovery._FILE_LIMIT + 1)
+    server = make_server(tmp_path)
+    cold = load(server, 'alpha')
+    assert cold['loaded_skills'][0]['pinned_revision'] == REV
+    assert [url.path for url in calls] == [
+        f'/repos/{REPO}', f'/repos/{REPO}/branches/release%2Fmain', f'/repos/{REPO}/git/trees/{TREE}',
+        *(blob_path(packages[path]) for path in ('LICENSE', 'skills/alpha/SKILL.md', 'skills/alpha/references/note.md')),
+    ]
+    assert calls[2].query == 'recursive=1'
+    count = len(calls)
+    head['commit']['sha'] = 'c' * 40
+    assert load(make_server(tmp_path), 'alpha') == cold and len(calls) == count
+    result = server.call_tool('load_skills', {'skill_ids': [
+        'example/missing/alpha', *(f'{REPO}/{slug}' for slug in (
+            'bad-license', 'alpha', 'bad-security', 'bad-blob', 'bad-file', 'absent', 'beta', 'alpha',
+        )),
+    ]})
     assert [item['content'].encode() for item in result['loaded_skills']] == [
         packages['skills/alpha/SKILL.md'], packages['skills/beta/SKILL.md'],
     ]
-    assert {item['skill_id'].rsplit('/', 1)[1]: item['error_code'] for item in result['failed']} == {
-        'bad-license': 'license_rejected', 'bad-security': 'security_rejected', 'bad-blob': 'blob_integrity_failed',
-        'bad-file': 'unsafe_package_file', 'out-of-scope': 'skill_not_at_pinned_revision',
+    assert {item['skill_id']: item['error_code'] for item in result['failed']} == {
+        'example/missing/alpha': 'repository_unavailable', f'{REPO}/bad-license': 'license_rejected',
+        f'{REPO}/bad-security': 'security_rejected', f'{REPO}/bad-blob': 'blob_integrity_failed',
+        f'{REPO}/bad-file': 'unsafe_package_file', f'{REPO}/absent': 'skill_not_at_pinned_revision',
     }
     assert all(item['reason'] for item in result['failed'])
+    assert 'OSM-SEC-' in next(item['reason'] for item in result['failed'] if item['error_code'] == 'security_rejected')
+    assert [item['pinned_revision'] for item in result['loaded_skills']] == [REV, 'c' * 40]
     assert set(cache_rows(server)) == {'alpha', 'beta'}
     assert server.call_tool('load_skill_file', {'skill_id': f'{REPO}/alpha', 'file_path': 'references/note.md'})['content'] == 'Read the style guide.\n'
     count = len(calls)
-    untrusted = make_server(tmp_path, None).call_tool('load_skills', {'skill_ids': [f'{REPO}/alpha']})
-    assert untrusted['failed'][0]['error_code'] == 'untrusted_source'
-    assert len(calls) == count
-    warm = make_server(tmp_path, config, offline=True)
+    warm = make_server(tmp_path, offline=True)
     assert len(load(warm, 'alpha', 'beta')['loaded_skills']) == 2 and len(calls) == count
     assert load(warm, 'gamma')['failed'][0]['error_code'] == 'offline_cache_miss'
     Path(cache_rows(server)['alpha'][2], 'SKILL.md').write_text('changed')
@@ -154,8 +178,8 @@ def test_mixed_batch_license_security_source_hash_and_original_content(tmp_path,
 
 
 def test_lfu_frequency_tie_break_budget_and_byte_caps(tmp_path, upstream):
-    config, _, calls = upstream
-    server = make_server(tmp_path, config, cache_max_skills=2)
+    _, calls, _, _ = upstream
+    server = make_server(tmp_path, cache_max_skills=2)
     assert len(load(server, 'alpha', 'beta')['loaded_skills']) == 2
     assert load(server, 'alpha')['loaded_skills']
     assert load(server, 'beta', token_budget=1)['failed'][0]['error_code'] == 'token_budget_exceeded'
@@ -165,17 +189,39 @@ def test_lfu_frequency_tie_break_budget_and_byte_caps(tmp_path, upstream):
     assert {slug: row[:2] for slug, row in rows.items()} == {'alpha': (1, 2), 'beta': (0, 1), 'gamma': (1, 1)}
     count = len(calls)
     assert len(load(server, 'beta', 'gamma')['loaded_skills']) == 2  # protects the pending cached gamma
-    assert len(calls) - count == 3  # beta commit, tree, blob only
+    assert len(calls) - count == 4  # repository, default branch, tree, and beta blob
     rows = cache_rows(server)
     assert rows['alpha'][0] == 0 and rows['beta'][:2] == (1, 2) and rows['gamma'][:2] == (1, 2)
-    small = make_server(tmp_path / 'small', config, cache_max_bytes=10)
+    small = make_server(tmp_path / 'small', cache_max_bytes=10)
     assert load(small, 'beta')['failed'][0]['error_code'] == 'package_exceeds_cache_capacity'
     assert cache_rows(small) == {}
 
 
+@pytest.mark.parametrize(('overrides', 'code'), [
+    ({'private': True}, 'repository_not_public'),
+    ({'visibility': 'internal'}, 'repository_not_public'),
+    ({'full_name': 'different/skills'}, 'repository_not_public'),
+    ({'default_branch': '../outside'}, 'invalid_metadata'),
+])
+def test_repository_validation_stops_before_download(tmp_path, upstream, overrides, code):
+    _, calls, repository, _ = upstream
+    repository.update(overrides)
+    result = load(make_server(tmp_path), 'alpha')
+    assert not result['loaded_skills'] and result['failed'][0]['error_code'] == code
+    assert [url.path for url in calls] == [f'/repos/{REPO}']
+
+
+def test_ambiguous_skill_rejected_before_blob_download(tmp_path, upstream):
+    packages, calls, _, _ = upstream
+    packages['other/alpha/SKILL.md'] = markdown('alpha')
+    result = load(make_server(tmp_path), 'alpha')
+    assert result['failed'][0]['error_code'] == 'ambiguous_skill_path'
+    assert len(calls) == 3
+
+
 def test_cached_metadata_enriches_without_claiming_verification(tmp_path, upstream):
-    config, _, calls = upstream
-    server = make_server(tmp_path, config)
+    _, calls, _, _ = upstream
+    server = make_server(tmp_path)
     assert load(server, 'alpha')['loaded_skills']
     result = server.call_tool('search_skills', {'query': 'CSS layout'})
     assert result['results'][0]['description'] == 'Guide for alpha.'

@@ -120,7 +120,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
 
 def _cmd_load(args: argparse.Namespace) -> int:
     catalog = SkillCatalog.load_sqlite(args.db)
-    indexed = IndexedSkills(args.cache_dir, sources_config=args.sources_config, offline=args.offline,
+    indexed = IndexedSkills(args.cache_dir, offline=args.offline,
                             cache_max_skills=args.cache_max_skills, cache_max_bytes=args.cache_max_bytes)
     payload = indexed.load(catalog, args.skill_ids, token_budget=args.token_budget)
     if args.json:
@@ -417,7 +417,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_ld = sub.add_parser("load", help="Load verified original SKILL.md contents for selected skill IDs.")
     p_ld.add_argument("skill_ids", nargs="+", help="One or more skill IDs selected from search.")
     p_ld.add_argument("--db", default=DEFAULT_DB_PATH)
-    p_ld.add_argument("--sources-config", help="Trusted, pinned GitHub sources for remote loading.")
     p_ld.add_argument("--cache-dir", default=DEFAULT_CACHE_DIR)
     p_ld.add_argument("--offline", action="store_true", help="Do not query external indexes or fetch packages.")
     p_ld.add_argument("--cache-max-skills", type=int, default=None, help="Override max cached remote skill packages on disk (LFU eviction).")
