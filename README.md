@@ -1,5 +1,7 @@
 # OpenSkillMapper
 
+<!-- mcp-name: io.github.yucelpeynirci/openskillmapper -->
+
 **Universal, local-first, MCP-first engine for discovering, verifying, ranking, composing, and loading Agent Skills (`SKILL.md`).**
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
@@ -43,6 +45,20 @@ pip install -e ".[dev]"         # pytest test suite
 ```
 
 Both `openskillmapper` and `osm` are installed as CLI entry points.
+
+### Package registry installation
+
+After release to PyPI, install with `uv tool install openskillmapper==0.7.2` or `pipx install openskillmapper==0.7.2`. The package contains the engine, not a machine-specific catalog or third-party skill cache. Initialize a catalog explicitly using the pinned public source configuration in this repository:
+
+```bash
+git clone https://github.com/YucelPeynirci/OpenSkillMapper.git
+cd OpenSkillMapper
+openskillmapper sync --config catalog/trusted-sources.json --db catalog/skills.db --lockfile catalog/openskillmapper.lock.json
+openskillmapper verify --db catalog/skills.db --lockfile catalog/openskillmapper.lock.json --reaudit
+```
+
+Then configure your MCP client to launch `uvx openskillmapper==0.7.2 mcp --db /absolute/path/to/catalog/skills.db` via stdio. Keep the source cache at its original location because integrity verification reads the actual files. No hosted server or API key is required. The registry entry requires the path to an initialized catalog. The [free browser demo](https://huggingface.co/spaces/iyipeynir/OpenSkillMapper-demo) is a metadata explorer, not a hosted MCP endpoint.
+
 
 ### Pinned Releases & Rollback
 

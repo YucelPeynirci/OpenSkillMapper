@@ -1,0 +1,37 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.yucelpeynirci/openskillmapper",
+  "title": "OpenSkillMapper",
+  "description": "Discover, rank and load verified Agent Skills within a token budget. Local-first MCP.",
+  "repository": {
+    "url": "https://github.com/YucelPeynirci/OpenSkillMapper",
+    "source": "github"
+  },
+  "version": "0.7.2",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "openskillmapper",
+      "version": "0.7.2",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        },
+        {
+          "type": "named",
+          "name": "--db",
+          "valueHint": "catalog_path",
+          "description": "Absolute path to an initialized verified SQLite catalog. Follow the repository quickstart to sync it first.",
+          "isRequired": true,
+          "format": "filepath"
+        }
+      ]
+    }
+  ]
+}
