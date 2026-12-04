@@ -7,7 +7,7 @@ OpenSkillMapper is a small MCP service for finding Agent Skills and loading the 
 Requires Python 3.10+. Install a tested, pinned wheel in an isolated environment:
 
 ```sh
-uv tool install /path/to/openskillmapper-0.14.0-py3-none-any.whl
+uv tool install /path/to/openskillmapper-0.15.0-py3-none-any.whl
 ```
 
 Use standard MCP `stdio` or optional Streamable HTTP (loopback by default):
@@ -34,13 +34,15 @@ The HTTP endpoint defaults to `http://127.0.0.1:8765/mcp`. For common JSON-based
 
 | Tool | Behavior |
 | --- | --- |
-| `search_skills(query, limit=10)` | Returns metadata only: `skill_id`, `name`, `description`, `source`, `token_estimate`, `installs`, `stars` (GitHub repository stars), and `verification`. Unknown metadata is `null`. Relevant verified skills come first; other results follow the provider's deduplicated round-robin order. `errors` reports index failures; `network` counts requests, response-body bytes, and cache hits, including the optional automatic verification. |
+| `search_skills(query, limit=10)` | Returns `skill_id`, `name`, `description`, `source`, `token_estimate`, `installs`, `stars`, `declared_license`, `repository_pushed_at`, and `verification` without returning instructions. Unknown metadata is `null`. `errors` reports index failures; `network` counts requests, response-body bytes, and cache hits, including enrichment and optional automatic verification. |
 | `load_skills(skill_ids, token_budget?)` | Loads up to 20 exact IDs in input order. Returns the original `SKILL.md` text and inventories supporting files without returning their bodies. Checks trust, license, static security, and integrity. Each unsuccessful ID has an `error_code` and a human-readable `reason` in `failed`; other IDs still load. The optional budget skips whole skills rather than truncating them. |
 | `load_skill_file(skill_id, file_path, offset?, max_chars?)` | Reads a specific hash-verified UTF-8 supporting file with pagination. Refuses unverified paths and never executes files. |
 
-Search recognizes a provider hit or a literal match in the local metadata catalog. `verified_at_ingestion` is local; `verified_at_revision` is a historical GitHub verification at the returned `pinned_revision`, even after LFU eviction. Loading still checks integrity. `rejected_at_revision` includes the rejected SHA, `error_code`, and `reason`; it does not describe a newer upstream commit.
+Search ranks provider hits and local metadata matches together by query relevance, installs, GitHub stars, and provider order. Verification is a bonus rather than a guarantee of first place; rejected, missing, and known older revisions are demoted. `verified_at_ingestion` is local; `verified_at_revision` is a historical GitHub verification at the returned `pinned_revision`, even after LFU eviction. Loading still checks integrity. `rejected_at_revision` includes the rejected SHA, `error_code`, and `reason`.
 
-When a load or automatic check reads a complete GitHub tree, it also catalogs the repository's `SKILL.md` paths without extra requests or sibling downloads. Subsequent related searches can find those entries even offline. Results from the tree include `skill_path` and `observed_revision`; the latter is the last observed commit, not necessarily today's upstream head or the `pinned_revision` of a verified package. Newly discovered siblings are `unverified`, with description and token estimate unset unless the provider has them. `missing_at_revision` means the path was absent from the last complete tree; it is not promoted or automatically verified. Explicitly loaded historical packages remain usable while cached and intact.
+Search may enrich up to three leading incomplete candidates. A locally known path and commit allow a direct, size-limited `SKILL.md` read without fetching a tree or package. `declared_license` is a claim, not a license verdict; `repository_pushed_at` dates the last push to the repository, not an edit to that particular skill. Metadata and failure cooldowns survive restarts. Enrichment never grants verification or adds package files to the LFU cache.
+
+When a load or automatic check reads a complete GitHub tree, it also catalogs the repository's `SKILL.md` paths without extra requests or sibling downloads. Subsequent related searches can find those entries even offline. Results from the tree include `skill_path` and `observed_revision`; the latter is the last observed commit, not necessarily today's upstream head or the `pinned_revision` of a verified package. Newly discovered siblings are `unverified`; description and token estimates remain unset until available from the provider or a metadata read. `missing_at_revision` means the path was absent from the last complete tree; it is not promoted or automatically verified. Explicitly loaded historical packages remain usable while cached and intact.
 
 With a comparable verified match, search may check one new candidate: at least 2× the best known verified count and at least 1,000 more installs or 500 more GitHub stars. If stars are missing, search may use its one candidate slot to look up public repository metadata. With no comparable baseline, an explicit load can seed the catalog. The agent still chooses which IDs to load; popularity never grants trust. `--offline` disables index queries and new remote verification; verified catalog metadata and cached packages remain usable. **Do not submit secrets or private project details in online queries.**
 

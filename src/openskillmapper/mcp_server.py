@@ -111,8 +111,8 @@ class MCPServer:
         tools: list[dict[str, Any]] = [
             {
                 "name": "search_skills",
-                "description": "Search skills.sh and local verified metadata with comma-separated public keywords. "
-                               "Verified matches come first; at most one popular candidate may be checked. "
+                "description": "Rank skills.sh and local metadata matches for comma-separated public keywords. "
+                               "Up to three candidates may be enriched; at most one may be verified. "
                                "Returns metadata, not instructions. Do not submit secrets.",
                 "inputSchema": {
                     "type": "object",

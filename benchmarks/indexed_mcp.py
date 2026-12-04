@@ -25,6 +25,7 @@ LOAD_CASES = {
 # without changing the MCP result or fetching anything a second time.
 _TRACE = '''
 import json, runpy, sys
+from urllib.parse import urlsplit
 from openskillmapper.discovery import _Network
 original = _Network.get
 def measure(self, url, limit, **kwargs):
@@ -32,7 +33,8 @@ def measure(self, url, limit, **kwargs):
     try:
         return original(self, url, limit, **kwargs)
     finally:
-        print(json.dumps({'requests': self.requests - n, 'response_bytes': self.bytes - b}), file=sys.stderr)
+        print(json.dumps({'requests': self.requests - n, 'response_bytes': self.bytes - b,
+                          'path': urlsplit(url).path}), file=sys.stderr)
 _Network.get = measure
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name='__main__')
@@ -123,6 +125,38 @@ def measure_repository(cli, cli_python):
             'pinned_revision': verified['loaded_skills'][0]['pinned_revision']}
 
 
+def measure_enrichment(cli, cli_python):
+    repo = 'earthtojake/text-to-cad'
+    target = f'{repo}/render'
+    args = {'query': target, 'limit': 3}
+    with TemporaryDirectory(prefix='osm-enrich-') as temp:
+        cache = Path(temp)
+        with connect(cli, cache) as call:
+            _, seed = call('load_skills', {'skill_ids': [f'{repo}/engineering-drawing']})
+            assert not seed['failed'], seed
+        with (cache / 'trace').open('w+', encoding='utf-8') as trace:
+            with connect(cli, cache, trace=trace, cli_python=cli_python) as call:
+                cold_ms, cold = call('search_skills', args)
+            trace.seek(0)
+            sent = [row['path'] for line in trace if (row := json.loads(line))['requests']]
+        first = cold['results'][0]
+        assert first['skill_id'] == target and first['verification'] == 'unverified', cold
+        assert first['description'] and first['token_estimate'] > 0 and first['stars'] > 0
+        assert first['repository_pushed_at'] and 'declared_license' in first
+        assert f'/repos/{repo}/contents/skills/render/SKILL.md' in sent
+        assert all('/git/' not in path and '/branches/' not in path for path in sent), sent
+        with connect(cli, cache) as call:
+            warm_ms, warm = call('search_skills', args)
+            assert warm['results'] == cold['results']
+            assert warm['network']['requests'] == warm['network']['response_bytes'] == 0
+        with connect(cli, cache, offline=True) as call:
+            _, offline = call('search_skills', args)
+            assert offline['results'][0]['description'] == first['description']
+            assert offline['results'][0]['verification'] == first['verification']
+    return {'top': first, 'cold_ms': cold_ms, 'cold_network': cold['network'], 'requests': sent,
+            'warm_ms': warm_ms, 'warm_network': warm['network']}
+
+
 def measure(args):
     measurements = {query: [] for query in QUERIES}
     for _ in range(args.samples):
@@ -206,8 +240,16 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cli', required=True, help="Path to a venv's installed osm CLI (alongside python)")
     parser.add_argument('--samples', type=int, default=3, choices=range(1, 11))
-    parser.add_argument('--repository-only', action='store_true', help='Run only the live text-to-cad catalog check')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--repository-only', action='store_true', help='Run only the live text-to-cad catalog check')
+    modes.add_argument('--enrichment-only', action='store_true', help='Run only the cold/warm metadata and ranking check')
     args = parser.parse_args()
-    repository = measure_repository(args.cli, str(Path(args.cli).absolute().with_name('python')))
-    summary = {} if args.repository_only else measure(args)
-    print(json.dumps({**summary, 'repository_discovery': repository}, indent=2))
+    cli_python = str(Path(args.cli).absolute().with_name('python'))
+    summary = {}
+    if not args.repository_only:
+        summary['enrichment'] = measure_enrichment(args.cli, cli_python)
+    if not args.enrichment_only:
+        summary['repository_discovery'] = measure_repository(args.cli, cli_python)
+    if not (args.repository_only or args.enrichment_only):
+        summary.update(measure(args))
+    print(json.dumps(summary, indent=2))
