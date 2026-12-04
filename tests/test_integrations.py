@@ -79,6 +79,16 @@ def test_mcp_stdio_protocol_discoverability_and_resources(tmp_path: Path) -> Non
     assert tool_names == ["search_skills", "load_skills", "load_skill_file"]
     assert "skills.sh" in tools[0]["description"]
     assert tools[0]["annotations"]["readOnlyHint"] is True
+    query_schema = tools[0]["inputSchema"]["properties"]["query"]
+    assert query_schema["type"] == "string"
+    assert query_schema["maxLength"] == 512
+    for guidance in (init["instructions"], tools[0]["description"], query_schema["description"]):
+        assert "preferably 1–3 words each" in guidance
+        assert "Separate independent capabilities with commas" in guidance
+        assert "game-design, playwright, neural-network" in guidance
+        assert "Avoid long or overly specific queries" in guidance
+        assert "If results are insufficient or the selected skill cannot be loaded" in guidance
+        assert "search again with broader keywords" in guidance
 
     search_payload = json.loads(resps[2]["result"]["content"][0]["text"])
     assert resps[2]["result"]["isError"] is False
