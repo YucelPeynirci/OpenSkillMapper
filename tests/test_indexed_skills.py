@@ -9,7 +9,7 @@ from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
@@ -37,7 +37,8 @@ class Response(io.BytesIO):
 
 @pytest.fixture
 def upstream(monkeypatch):
-    repository = {'full_name': REPO.upper(), 'visibility': 'public', 'private': False, 'default_branch': 'release/main'}
+    repository = {'full_name': REPO.upper(), 'visibility': 'public', 'private': False, 'default_branch': 'release/main',
+                  'pushed_at': '2026-01-01T12:00:00Z'}
     head = {'name': 'release/main', 'commit': {'sha': REV, 'commit': {'tree': {'sha': TREE}}}}
     packages = {
         'skills/alpha/SKILL.md': markdown('alpha'),
@@ -58,6 +59,12 @@ def upstream(monkeypatch):
         'rejection': [hit('bad-security', installs=5000), hit('beta', installs=3000), hit('alpha', installs=20)],
         'retry': [hit('bad-security', installs=6000), hit('alpha', installs=20)],
         'stale index': [hit('removed', installs=10000), hit('beta', installs=10)],
+        'manifest ranking': [hit('bad-blob', installs=10000), hit('beta', installs=8000),
+                             hit('gamma', installs=7000), hit('bad-file', installs=1)],
+        'unknown paths': [dict(hit('tool'), id=f'example/{repo}/tool', source=f'example/{repo}')
+                          for repo in ('missing', 'other', 'project', 'fourth')],
+        'warm shortlist': [hit('alpha', installs=10000), hit('beta', installs=5000), hit('gamma', installs=5000),
+                           dict(hit('tool'), id='example/fourth/tool', source='example/fourth')],
         'star growth': [dict(hit('beta'), id='example/other/beta', source='example/other'), hit('alpha')],
     }
     calls = []
@@ -77,8 +84,17 @@ def upstream(monkeypatch):
             return Response(json.dumps(repository).encode())
         if url.path == '/repos/example/other':
             return Response(json.dumps({**repository, 'full_name': 'example/other', 'stargazers_count': 1200}).encode())
+        if url.path == '/repos/example/project':
+            return Response(json.dumps({**repository, 'full_name': 'example/project'}).encode())
         assert url.path.startswith((f'/repos/{REPO}/', '/repos/example/other/'))
         rel = url.path.split('/', 4)[4]
+        if rel.startswith('contents/'):
+            assert request.get_header('Accept') == 'application/vnd.github.raw+json'
+            assert len(parse_qs(url.query)['ref'][0]) == 40
+            path = unquote(rel.removeprefix('contents/'))
+            if path not in packages:
+                raise HTTPError(request.full_url, 404, 'Not found', Message(), None)
+            return Response(packages[path])
         if rel == 'branches/release%2Fmain':
             return Response(json.dumps(head).encode())
         entries = []
@@ -120,22 +136,23 @@ def cache_rows(server):
         )}
 
 
-def test_search_passes_literal_expressions_provider_order_cache_and_nulls(tmp_path, upstream):
+def test_search_preserves_provider_queries_then_ranks_and_caches(tmp_path, upstream):
     _, calls, _, _ = upstream
     server = make_server(tmp_path)
     args = {'query': ' CSS layout , SwiftUI, CSS layout', 'limit': 4}
     result = server.call_tool('search_skills', args)
-    assert [parse_qs(url.query)['q'][0] for url in calls] == ['CSS layout', 'SwiftUI']
-    assert [item['skill_id'] for item in result['results']] == [f'{REPO}/{slug}' for slug in ('alpha', 'gamma', 'beta')]
+    assert [parse_qs(url.query)['q'][0] for url in calls if url.netloc == 'skills.sh'] == ['CSS layout', 'SwiftUI']
+    assert [item['skill_id'] for item in result['results']] == [f'{REPO}/{slug}' for slug in ('gamma', 'beta', 'alpha')]
     assert all(item['verification'] == 'unverified' and 'content' not in item for item in result['results'])
-    alpha, gamma, _ = result['results']
+    gamma, _, alpha = result['results']
     assert alpha['description'] is None and alpha['token_estimate'] is None and alpha['installs'] == 2
     assert gamma['description'] == 'SwiftUI guide' and gamma['token_estimate'] == 500 and gamma['installs'] is None
-    assert result['network']['requests'] == 2 and result['network']['response_bytes'] > 0
+    assert result['network']['requests'] == 3 and result['network']['response_bytes'] > 0
+    assert all(item['repository_pushed_at'] == '2026-01-01T12:00:00Z' for item in result['results'])
     warm = make_server(tmp_path).call_tool('search_skills', args)
     assert warm['results'] == result['results']
     assert warm['network'] == {'requests': 0, 'response_bytes': 0, 'cache_hits': 2}
-    assert len(calls) == 2 and cache_rows(server) == {}
+    assert len(calls) == 3 and cache_rows(server) == {}
     partial = server.call_tool('search_skills', {'query': 'CSS layout, unknown'})
     assert partial['results'] and partial['errors'] == [{'query': 'unknown', 'error_code': 'invalid_metadata'}]
     with pytest.raises(ValueError):
@@ -228,20 +245,112 @@ def test_ambiguous_skill_rejected_before_blob_download(tmp_path, upstream):
     assert len(calls) == 3
 
 
+def test_top_three_known_paths_are_enriched_without_trusting_or_caching_packages(tmp_path, upstream):
+    packages, calls, repository, _ = upstream
+    repository['stargazers_count'] = 70
+    server = make_server(tmp_path)
+    assert load(server, 'alpha')['loaded_skills']
+    missing = packages.pop('skills/gamma/SKILL.md')  # Simulate an inconsistent upstream contents response.
+    calls.clear()
+    args = {'query': 'manifest ranking', 'limit': 5}
+    first = server.call_tool('search_skills', args)
+    assert [call.path for call in calls] == ['/api/search', *[
+        f'/repos/{REPO}/contents/skills/{slug}/SKILL.md' for slug in ('bad-blob', 'beta', 'gamma')
+    ]]
+    assert all(parse_qs(call.query)['ref'] == [REV] for call in calls[1:])
+    assert first['network']['requests'] == 4 and first['network']['response_bytes'] > 0
+    candidates = first['results']
+    assert [row['skill_id'] for row in candidates] == [f'{REPO}/{s}' for s in ('bad-blob', 'beta', 'gamma', 'bad-file')]
+    assert all(row['verification'] == 'unverified' and row['stars'] == 70 for row in candidates)
+    assert all(row['declared_license'] == 'MIT' and row['token_estimate'] > 0 for row in candidates[:2])
+    assert candidates[0]['description'] == 'Guide for bad-blob.'
+    assert candidates[2]['description'] is None and candidates[3]['description'] is None
+    assert list(cache_rows(server)) == ['alpha']
+    offline = make_server(tmp_path, offline=True)
+    one = offline.call_tool('search_skills', {'query': 'bad-blob'})
+    assert one['results'][0]['description'] == candidates[0]['description'] and one['network']['requests'] == 0
+    assert load(offline, 'bad-blob')['failed'][0]['error_code'] == 'offline_cache_miss'
+    warm = make_server(tmp_path).call_tool('search_skills', args)
+    assert warm['results'] == candidates and warm['network']['requests'] == 0
+    with sqlite3.connect(server._indexed.root / 'metadata.sqlite') as db:
+        db.execute("UPDATE search_metadata SET refresh_after = 0 WHERE url LIKE '%/gamma/SKILL.md?%'")
+    packages['skills/gamma/SKILL.md'] = missing
+    fresh = server.call_tool('search_skills', args)
+    assert fresh['network']['requests'] == 1 and fresh['results'][2]['description'] == 'Guide for gamma.'
+    assert load(server, 'bad-blob')['failed'][0]['error_code'] == 'blob_integrity_failed'
+    assert list(cache_rows(server)) == ['alpha']
+
+
+def test_unknown_paths_use_only_repo_metadata_and_negative_cache_survives_restart(tmp_path, upstream):
+    _, calls, _, _ = upstream
+    args = {'query': 'unknown paths', 'limit': 1}
+    result = make_server(tmp_path).call_tool('search_skills', args)
+    assert [call.path for call in calls] == ['/api/search', '/repos/example/missing', '/repos/example/other', '/repos/example/project']
+    assert parse_qs(calls[0].query)['limit'] == ['5']
+    item, = result['results']
+    assert item['skill_id'] == 'example/other/tool' and item['stars'] == 1200
+    assert item['repository_pushed_at'] == '2026-01-01T12:00:00Z'
+    assert item['declared_license'] is None and item['verification'] == 'unverified'
+    replay = make_server(tmp_path).call_tool('search_skills', args)
+    assert replay['results'] == result['results'] and replay['network']['requests'] == 0
+
+
+def test_enrichment_deadline_keeps_search_results_and_does_not_penalize_unattempted_repos(tmp_path, upstream, monkeypatch):
+    _, calls, _, _ = upstream
+    original = discovery._Network.get
+    now = discovery.time.time
+    clock = SimpleNamespace(value=0.0)
+    with monkeypatch.context() as context:
+        context.setattr(discovery, 'time', SimpleNamespace(time=now, monotonic=lambda: clock.value))
+
+        def end_budget_after_attempt(net, url, limit, **kwargs):
+            try:
+                return original(net, url, limit, **kwargs)
+            finally:
+                if url.endswith('/repos/example/missing'):
+                    assert net.deadline == discovery._ENRICH_SECONDS
+                    clock.value = net.deadline
+
+        context.setattr(discovery._Network, 'get', end_budget_after_attempt)
+        args = {'query': 'unknown paths'}
+        result = make_server(tmp_path).call_tool('search_skills', args)
+    assert len(result['results']) == 4 and result['network']['requests'] == len(calls) == 2
+    retry = make_server(tmp_path).call_tool('search_skills', args)
+    assert [call.path for call in calls[2:]] == ['/repos/example/other', '/repos/example/project']
+    assert retry['network']['requests'] == 2
+
+
+def test_verified_is_a_bonus_not_a_gate_and_stale_is_demoted(tmp_path, upstream):
+    _, calls, _, head = upstream
+    server = make_server(tmp_path)
+    assert load(server, 'alpha')['loaded_skills']
+    result = server.call_tool('search_skills', {'query': 'CSS layout', 'limit': 2})
+    assert [(item['skill_id'], item['verification']) for item in result['results']] == [
+        (f'{REPO}/beta', 'unverified'), (f'{REPO}/alpha', 'verified_at_revision'),
+    ]
+    assert any('/contents/' in call.path for call in calls)
+    head['commit']['sha'] = 'c' * 40
+    assert load(server, 'gamma')['loaded_skills']
+    stale = make_server(tmp_path, offline=True).call_tool('search_skills', {'query': 'alpha, beta'})['results']
+    assert [item['skill_id'] for item in stale] == [f'{REPO}/beta', f'{REPO}/alpha']
+    assert stale[-1]['pinned_revision'] == REV and stale[-1]['observed_revision'] == 'c' * 40
+
+
 def test_verified_metadata_survives_lfu_eviction_and_works_offline(tmp_path, upstream):
     _, calls, _, _ = upstream
     server = make_server(tmp_path, cache_max_skills=1)
     assert load(server, 'alpha', 'beta')['loaded_skills']
     result = server.call_tool('search_skills', {'query': 'CSS layout'})
-    assert result['results'][0]['description'] == 'Guide for alpha.'
-    assert result['results'][0]['token_estimate'] > 0
-    assert result['results'][0]['verification'] == 'verified_at_revision'
-    assert result['results'][0]['pinned_revision'] == REV
+    alpha = next(item for item in result['results'] if item['skill_id'] == f'{REPO}/alpha')
+    assert alpha['description'] == 'Guide for alpha.'
+    assert alpha['token_estimate'] > 0
+    assert alpha['verification'] == 'verified_at_revision'
+    assert alpha['pinned_revision'] == REV
     assert calls[-1].netloc == 'skills.sh'
     assert cache_rows(server)['alpha'][0] == 0
     count = len(calls)
     offline = make_server(tmp_path, offline=True).call_tool('search_skills', {'query': 'alpha'})
-    assert offline['results'][0] == result['results'][0]
+    assert offline['results'][0] == alpha
     assert offline['network']['requests'] == 0 and len(calls) == count
 
 
@@ -253,16 +362,31 @@ def test_install_growth_is_one_full_verification_and_steady_warm_is_free(tmp_pat
     args = {'query': 'growth'}
     result = server.call_tool('search_skills', args)
     assert [(row['name'], row['verification']) for row in result['results']] == [
-        ('gamma', 'verified_at_revision'), ('alpha', 'verified_at_revision'), ('Beta', 'unverified'),
+        ('gamma', 'verified_at_revision'), ('Beta', 'unverified'), ('alpha', 'verified_at_revision'),
     ]
-    assert result['network']['requests'] == len(calls) == 5
+    assert result['network']['requests'] == len(calls) == 6
+    assert calls[-1].path.endswith('/contents/skills/beta/SKILL.md')
     assert result['network']['response_bytes'] > 0
     assert [url.path for url in calls if '/blobs/' in url.path] == [blob_path(packages['skills/gamma/SKILL.md'])]
     assert {slug: row[:2] for slug, row in cache_rows(server).items()} == {'alpha': (1, 1), 'gamma': (1, 0)}
     warm = make_server(tmp_path).call_tool('search_skills', args)
     assert warm['results'] == result['results']
     assert warm['network'] == {'requests': 0, 'response_bytes': 0, 'cache_hits': 1}
-    assert load(make_server(tmp_path, offline=True), 'gamma')['loaded_skills'] and len(calls) == 5
+    assert load(make_server(tmp_path, offline=True), 'gamma')['loaded_skills'] and len(calls) == 6
+
+
+def test_warm_shortlist_does_not_probe_lower_ranked_repositories(tmp_path, upstream):
+    _, calls, _, _ = upstream
+    server = make_server(tmp_path)
+    assert load(server, 'alpha')['loaded_skills']
+    calls.clear()
+    args = {'query': 'warm shortlist'}
+    cold = server.call_tool('search_skills', args)
+    assert cold['results'][-1]['skill_id'] == 'example/fourth/tool'
+    warm = make_server(tmp_path).call_tool('search_skills', args)
+    assert warm['results'] == cold['results']
+    assert warm['network']['requests'] == warm['network']['response_bytes'] == 0
+    assert not any(call.path == '/repos/example/fourth' for call in calls)
 
 
 def test_auto_verification_respects_deadline_and_does_not_cache_timeout(tmp_path, upstream, monkeypatch):
@@ -284,8 +408,9 @@ def test_auto_verification_respects_deadline_and_does_not_cache_timeout(tmp_path
 
         context.setattr(discovery._Network, 'get', deadline_after_repo)
         result = server.call_tool('search_skills', {'query': 'growth'})
-    assert result['results'][0]['verification'] == 'verified_at_revision'
-    assert result['network']['requests'] == len(calls) == 2
+    assert [item['skill_id'] for item in result['results'] if item['verification'] == 'verified_at_revision'] == [f'{REPO}/alpha']
+    assert result['network']['requests'] == len(calls) == 4  # Two independent manifest enrichments still fit.
+    assert all('/git/' not in call.path for call in calls)
     assert set(cache_rows(server)) == {'alpha'}
     with sqlite3.connect(server._indexed.root / 'metadata.sqlite') as db:
         assert db.execute('SELECT count(*) FROM skill_rejections').fetchone() == (0,)
@@ -316,7 +441,7 @@ def test_pinned_rejections_survive_restart_and_new_sha_is_checked(tmp_path, upst
     assert load(server, 'alpha')['loaded_skills']
     args = {'query': 'rejection'}
     first = server.call_tool('search_skills', args)
-    rejected = first['results'][1]
+    rejected = first['results'][-1]
     assert rejected['verification'] == 'rejected_at_revision' and rejected['pinned_revision'] == REV
     assert rejected['error_code'] == 'security_rejected' and 'MIT' in rejected['reason']
     assert set(cache_rows(server)) == {'alpha'}
@@ -456,4 +581,4 @@ def test_provider_only_stale_slug_is_marked_without_more_github_requests(tmp_pat
     assert by_id[f'{REPO}/removed']['verification'] == 'missing_at_revision'
     assert by_id[f'{REPO}/removed']['observed_revision'] == REV
     assert by_id[f'{REPO}/beta']['verification'] == 'unverified'
-    assert len(calls) == 1 and calls[0].netloc == 'skills.sh'
+    assert [call.path for call in calls] == ['/api/search', '/repos/example/skills/contents/skills/beta/SKILL.md']

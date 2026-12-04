@@ -249,8 +249,11 @@ class SkillCatalog:
             fields = (skill.skill_id.casefold(), skill.name.casefold(), skill.description.casefold())
             if not any(part in field for part in parts for field in fields):
                 continue
+            declared = skill.frontmatter.get("license")
             results.append({
                 "skill_id": skill.skill_id, "name": skill.name, "description": skill.description or None,
+                "declared_license": (declared.strip()[:120] or None) if isinstance(declared, str) else None,
+                "repository_pushed_at": None,
                 "source": skill.provenance.source_id if skill.provenance else None,
                 "token_estimate": skill.token_estimate or None, "installs": None, "stars": None,
                 "verification": "verified_at_ingestion" if skill.is_verified else "unverified",

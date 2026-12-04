@@ -111,7 +111,8 @@ def _cmd_search(args: argparse.Namespace) -> int:
         for item in payload["results"]:
             print(f"{item['skill_id']} ({item['name']}) [{item['verification']}] "
                   f"source={item['source']} tokens={item['token_estimate']} installs={item['installs']} "
-                  f"stars={item['stars']}")
+                  f"stars={item['stars']} declared_license={item['declared_license']} "
+                  f"repository_pushed_at={item['repository_pushed_at']}")
             if item.get("pinned_revision"):
                 print(f"  revision: {item['pinned_revision']}")
             if item.get("observed_revision"):

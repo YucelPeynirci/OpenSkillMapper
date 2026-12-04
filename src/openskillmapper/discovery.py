@@ -9,6 +9,7 @@ import hashlib
 from http.client import HTTPException
 from itertools import zip_longest
 import json
+from math import log10
 from pathlib import Path, PurePosixPath
 import re
 import secrets
@@ -25,7 +26,7 @@ from .catalog import SkillCatalog, SkillLoadError
 from .installer import skill_is_intact
 from .license_gate import _LICENSE_FILENAMES, _detect_license_from_text, evaluate_license
 from .models import LicenseCategory, SkillRecord, TrustedSource, TrustTier
-from .parser import SKILL_FILENAMES, parse_skill_dir
+from .parser import SKILL_FILENAMES, _estimate_tokens, parse_frontmatter, parse_skill_dir
 from .provenance import verify_skill_provenance
 from .security_gate import audit_skill
 
@@ -45,6 +46,14 @@ _PACKAGE_BYTES = 768 * 1024
 _HTTP_CACHE_MAX_BYTES = 512 * 1024
 _HTTP_CACHE_MAX_ROWS = 256
 _HTTP_CACHE_TTL = 1800
+_ENRICH_LIMIT = 3
+_ENRICH_SECONDS = 2.5
+_MANIFEST_METADATA_BYTES = 64 * 1024
+_ENRICH_RETRY = 1800
+_ENRICH_REPO_TTL = 24 * 3600
+_ENRICH_CACHE_ROWS = 2048
+_MANIFEST_FIELDS = ('description', 'token_estimate', 'declared_license')
+_SEARCH_METADATA = (*_MANIFEST_FIELDS, 'stars', 'repository_pushed_at')
 _AUTO_VERIFY_SECONDS = 7.0
 _POPULARITY_GAPS = {'installs': 1000, 'stars': 500}
 _API = "https://api.github.com"
@@ -163,6 +172,19 @@ class _MetadataStore:
         self.db.execute('CREATE INDEX IF NOT EXISTS idx_catalog_skills_repo ON catalog_skills (repo)')
         self.db.execute('CREATE TABLE IF NOT EXISTS repo_tree_observations ('
                         'repo TEXT PRIMARY KEY, revision TEXT NOT NULL)')
+        self.db.execute('CREATE TABLE IF NOT EXISTS search_metadata ('
+                        'url TEXT PRIMARY KEY, fields TEXT NOT NULL, refresh_after REAL NOT NULL)')
+        self.db.execute('CREATE INDEX IF NOT EXISTS idx_search_metadata_refresh ON search_metadata (refresh_after)')
+
+    def search_metadata(self, url: str) -> tuple[dict, float]:
+        row = self.db.execute('SELECT fields, refresh_after FROM search_metadata WHERE url = ?', (url,)).fetchone()
+        return (json.loads(row[0]), row[1]) if row else ({}, 0)
+
+    def put_search_metadata(self, url: str, fields: dict, ttl: float) -> None:
+        self.db.execute('INSERT OR REPLACE INTO search_metadata VALUES (?, ?, ?)',
+                        (url, json.dumps(fields), time.time() + ttl))
+        self.db.execute('DELETE FROM search_metadata WHERE url IN (SELECT url FROM search_metadata '
+                        'ORDER BY refresh_after DESC, url LIMIT -1 OFFSET ?)', (_ENRICH_CACHE_ROWS,))
 
     def record_tree(self, repo: str, revision: str, paths: set[str], stars: int | None) -> dict[str, str]:
         known = dict(self.db.execute('SELECT path, skill_id FROM discovered_skills WHERE repo = ?', (repo,)))
@@ -529,6 +551,63 @@ def _count(value) -> int | None:
     return value if type(value) is int and 0 <= value < 2**63 else None
 
 
+def _text(value, limit: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return value.strip()[:limit] or None
+
+
+def _manifest_url(repo: str, path: str | None, revision: str | None) -> str | None:
+    if path is None or revision is None or not _SHA.fullmatch(revision):
+        return None
+    if path.rsplit('/', 1)[-1] != 'SKILL.md':
+        return None
+    try:
+        _path(path)
+    except DiscoveryError:
+        return None
+    return f'{_API}/repos/{repo}/contents/{quote(path, safe="/")}?ref={revision}'
+
+
+def _repo_fields(repository: dict) -> dict:
+    pushed = repository.get('pushed_at')
+    return {'stars': _count(repository.get('stargazers_count')),
+            'repository_pushed_at': pushed if isinstance(pushed, str) and re.fullmatch(
+                r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z', pushed,
+            ) else None}
+
+
+def _words(text: str) -> str:
+    return ' '.join(re.findall(r'[^\W_]+', text.casefold()))
+
+
+def _ranked(results: dict[str, dict], expressions: tuple[str, ...], provider_rank: dict[str, int]) -> list[str]:
+    phrases = tuple(words for part in expressions if (words := _words(part)))
+
+    def score(key: str) -> tuple[int, float]:
+        item = results[key]
+        name = _words(item.get('name') or '')
+        slug = _words(key.rsplit('/', 1)[-1])
+        identity = f'{name} {_words(key)} {_words(item.get("skill_path") or "")}'
+        description = _words(item.get('description') or '')
+        terms = set(f'{identity} {description}'.split())
+        relevance = max((4 if part in {name, slug} else 3 if f' {part} ' in f' {identity} '
+                         else 2.25 if f' {part} ' in f' {description} '
+                         else len(terms.intersection(part.split())) / len(part.split())
+                         for part in phrases), default=0)
+        verified = item['verification'] in {'verified_at_ingestion', 'verified_at_revision'}
+        stale = item.get('observed_revision') and item.get('pinned_revision') and (
+            item['observed_revision'] != item['pinned_revision']
+        )
+        tier = 0 if item['verification'] in {'missing_at_revision', 'rejected_at_revision'} else 1 if stale else 2
+        provider = 0.7 / (1 + provider_rank[key] / 3) if key in provider_rank else 0
+        popularity = sum(weight * log10(1 + (item.get(field) or 0))
+                         for field, weight in (('installs', 0.6), ('stars', 0.25)))
+        return tier, relevance + provider + popularity + (0.5 if verified else 0)
+
+    return sorted(results, key=score, reverse=True)
+
+
 def _policy_key(catalog: SkillCatalog) -> str:
     return hashlib.sha256(repr(catalog.license_policy).encode()).hexdigest()
 
@@ -541,10 +620,10 @@ def _public_repository(repository, repo: str) -> bool:
             and repository.get('private') is False and repository.get('visibility') == 'public')
 
 
-def _repository(net: _Network, repo: str) -> dict:
+def _repository(net: _Network, repo: str, *, revalidate: bool = True) -> dict:
     url = f"{_API}/repos/{repo}"
     try:
-        repository = net.json(url, _METADATA_LIMIT, revalidate=True)
+        repository = net.json(url, _METADATA_LIMIT, revalidate=revalidate)
     except DiscoveryError as exc:
         if str(exc) == 'not_found':
             raise DiscoveryError('repository_unavailable') from None
@@ -686,6 +765,7 @@ class IndexedSkills:
         parts = _query_parts(query)
         if type(limit) is not int or not 1 <= limit <= 50:
             raise ValueError('limit must be an integer from 1 to 50')
+        pool_size = max(limit, 5)  # Rank a small shortlist even when only one result is requested.
         groups: list[dict[str, dict]] = []
         errors = []
         requests = received = cache_hits = 0
@@ -694,7 +774,7 @@ class IndexedSkills:
             for part in parts:
                 group: dict[str, dict] = {}
                 groups.append(group)
-                url = 'https://skills.sh/api/search?' + urlencode({'q': part, 'limit': limit})
+                url = 'https://skills.sh/api/search?' + urlencode({'q': part, 'limit': pool_size})
                 with self._store() as db, db:
                     store = _MetadataStore(db)
                     net = _Network(store, deadline_seconds=3)
@@ -710,7 +790,7 @@ class IndexedSkills:
                     requests += net.requests
                     received += net.bytes
                     cache_hits += net.cache_hits + net.revalidated_hits
-                    for hit in hits[:limit]:
+                    for hit in hits[:pool_size]:
                         if not isinstance(hit, dict):
                             continue
                         sid = hit.get('id')
@@ -728,9 +808,9 @@ class IndexedSkills:
                         group[key] = {
                             'skill_id': sid, 'name': name if isinstance(name, str) else None,
                             'source': hit['source'], 'verification': 'unverified',
-                            'description': description if isinstance(description, str) else None,
+                            'description': _text(description, 2048),
                             'token_estimate': tokens or None, 'installs': _count(hit.get('installs')),
-                            'stars': _count(hit.get('stars')),
+                            'stars': _count(hit.get('stars')), 'declared_license': _text(hit.get('license'), 120),
                         }
         results: dict[str, dict] = {}
         for rank in zip_longest(*(group.items() for group in groups)):
@@ -738,28 +818,104 @@ class IndexedSkills:
                 if candidate is not None:
                     key, item = candidate
                     results.setdefault(key, item)
-        provider_ids = frozenset(results)
-        for item in catalog.search_skills(query, limit=limit)['results']:
+        provider_rank = {key: rank for rank, key in enumerate(results)}
+        provider_ids = frozenset(provider_rank)
+        match_parts = tuple(dict.fromkeys((*parts, *('-'.join(_words(part).split()) for part in parts))))
+        match_parts = tuple(part for part in match_parts if part)
+        for item in catalog.search_skills(', '.join(match_parts), limit=50)['results']:
             results[item['skill_id'].lower()] = item
         with self._lock, self._store() as db:
             store = _MetadataStore(db)
-            verified, recent = self._search_catalog(store, results, parts, limit, _policy_key(catalog))
+            verified, recent = self._search_catalog(store, results, match_parts, 50, _policy_key(catalog))
+            incomplete = {key for key, item in results.items() if any(item.get(field) is None for field in _SEARCH_METADATA)}
+            for key, item in results.items():
+                self._cached_search_metadata(store, key, item)
             if not self.offline and not store.is_rate_limited('github'):
-                net = self._auto_verify(store, catalog, results, verified, recent, provider_ids)
-                if net is not None:
+                ranked = _ranked(results, parts, provider_rank)
+                probe_ids = set([key for key in ranked if key in provider_ids][:_ENRICH_LIMIT])
+                auto = self._auto_verify(store, catalog, results, verified, recent, provider_ids, probe_ids)
+                if auto is not None:
+                    requests += auto.requests
+                    received += auto.bytes
+                    cache_hits += auto.cache_hits + auto.revalidated_hits
+                if not store.is_rate_limited('github'):
+                    with db:
+                        net = self._enrich_search(store, results, _ranked(results, parts, provider_rank), incomplete)
+                    for key, item in results.items():
+                        self._cached_search_metadata(store, key, item)
                     requests += net.requests
                     received += net.bytes
                     cache_hits += net.cache_hits + net.revalidated_hits
-        ordered = [item for key, item in results.items() if key in verified]
-        ordered.extend(item for key, item in results.items() if key not in verified)
-        return {'results': ordered[:limit], 'errors': errors,
+        ordered = [results[key] for key in _ranked(results, parts, provider_rank)[:limit]]
+        return {'results': ordered, 'errors': errors,
                 'network': {'requests': requests, 'response_bytes': received, 'cache_hits': cache_hits}}
+
+    @staticmethod
+    def _metadata_urls(key, item):
+        identity = _provider_id(key)
+        if identity is None or item['verification'] in {'missing_at_revision', 'verified_at_ingestion'}:
+            return None, None
+        repo, _ = identity
+        revision = item.get('observed_revision') or item.get('pinned_revision')
+        return f'{_API}/repos/{repo}', _manifest_url(repo, item.get('skill_path'), revision)
+
+    def _cached_search_metadata(self, store, key, item):
+        for field in _SEARCH_METADATA:
+            item.setdefault(field, None)
+        for url in self._metadata_urls(key, item):
+            if url is not None:
+                fields, _ = store.search_metadata(url)
+                for field, value in fields.items():
+                    if item.get(field) is None or (field == 'stars' and value is not None):
+                        item[field] = value
+
+    def _enrich_search(self, store, results, ranked, incomplete):
+        net = _Network(store, deadline_seconds=_ENRICH_SECONDS)
+        selected = 0
+        for key in ranked:
+            item = results[key]
+            if key not in incomplete or item['verification'] == 'rejected_at_revision':
+                continue
+            repo_url, manifest_url = self._metadata_urls(key, item)
+            if not repo_url:
+                continue
+            selected += 1
+            if all(item[field] is not None for field in _MANIFEST_FIELDS):
+                manifest_url = None
+            for url in (repo_url, manifest_url):
+                if url is None:
+                    continue
+                now = time.time()
+                previous, refresh = store.search_metadata(url)
+                if url == manifest_url and not store.search_metadata(repo_url)[0]:
+                    continue
+                if refresh > now:
+                    continue
+                if time.monotonic() >= net.deadline or store.is_rate_limited('github'):
+                    return net
+                before = net.requests
+                try:
+                    if url == repo_url:
+                        fields = _repo_fields(_repository(net, repo_url.removeprefix(f'{_API}/repos/'), revalidate=False))
+                    else:
+                        text = net.get(url, _MANIFEST_METADATA_BYTES, raw=True).decode('utf-8-sig')
+                        attrs, _ = parse_frontmatter(text)
+                        fields = {'description': _text(attrs.get('description'), 2048),
+                                  'declared_license': _text(attrs.get('license'), 120),
+                                  'token_estimate': _estimate_tokens(text) or None}
+                    store.put_search_metadata(url, fields, _ENRICH_REPO_TTL if url == repo_url else 30 * _ENRICH_REPO_TTL)
+                except (DiscoveryError, UnicodeError, RecursionError):
+                    if net.requests > before:
+                        store.put_search_metadata(url, previous, _ENRICH_RETRY)
+            if selected == _ENRICH_LIMIT:
+                break
+        return net
 
     def _search_catalog(self, store, results, parts, limit, basis):
         verified = {key for key, item in results.items() if item['verification'] == 'verified_at_ingestion'}
         remote_ids = tuple(key for key, item in results.items() if item['verification'] == 'unverified')
         sql = ('SELECT c.skill_id, c.repo, c.name, c.description, c.token_estimate, c.revision, '
-               'p.installs, p.stars FROM catalog_skills c LEFT JOIN skill_popularity p USING (skill_id) '
+               'p.installs, p.stars, c.skill_path FROM catalog_skills c LEFT JOIN skill_popularity p USING (skill_id) '
                'LEFT JOIN discovered_skills d ON d.repo = c.repo AND d.path = c.skill_path '
                'WHERE c.basis = ? AND d.present IS NOT 0 AND ')
         rows = {}
@@ -774,7 +930,7 @@ class IndexedSkills:
         for row in store.db.execute(sql + f'({literal}) ORDER BY c.skill_id LIMIT ?', (basis, *args, limit)):
             rows.setdefault(row[0], row)
         with store.db:
-            for key, (_, repo, name, description, tokens, revision, installs, stars) in rows.items():
+            for key, (_, repo, name, description, tokens, revision, installs, stars, path) in rows.items():
                 if key in verified:
                     continue
                 result = results.setdefault(key, {'skill_id': key, 'source': repo})
@@ -784,7 +940,7 @@ class IndexedSkills:
                               token_estimate=tokens or result.get('token_estimate'),
                               installs=installs if current_installs is None else current_installs,
                               stars=stars if stars is not None else result.get('stars'),
-                              verification='verified_at_revision', pinned_revision=revision)
+                              verification='verified_at_revision', pinned_revision=revision, skill_path=path)
                 verified.add(key)
         self._search_discovered(store, results, parts, limit)
         recent = set()
@@ -854,7 +1010,7 @@ class IndexedSkills:
             if observation and 'SKILL.md' not in paths and not any(_tree_slug(repo, p) == slug for p in paths):
                 item.update(verification='missing_at_revision', observed_revision=observation[0])
 
-    def _auto_verify(self, store, catalog, results, verified, recent, provider_ids):
+    def _auto_verify(self, store, catalog, results, verified, recent, provider_ids, probe_ids):
         best = {metric: max((results[key][metric] for key in verified if results[key][metric] is not None),
                             default=None) for metric in _POPULARITY_GAPS}
 
@@ -873,6 +1029,9 @@ class IndexedSkills:
             } or not _provider_id(key):
                 continue
             repo = key.rsplit('/', 1)[0]
+            fields, refresh = store.search_metadata(f'{_API}/repos/{repo}')
+            if not fields and refresh > time.time():
+                continue
             if item['stars'] is None:
                 item['stars'] = repo_stars.get(repo)
                 if item['stars'] is None and best['stars'] is not None:
@@ -884,7 +1043,7 @@ class IndexedSkills:
                                 item['stars'] = _count(repository.get('stargazers_count'))
                         except (ValueError, RecursionError):
                             pass
-                    elif probe is None and key not in recent:
+                    elif probe is None and key in probe_ids and key not in recent and not fields:
                         probe = key
             if key not in recent and candidate is None and any(exceeds(metric, item[metric]) for metric in best):
                 candidate = key
@@ -896,7 +1055,15 @@ class IndexedSkills:
         net = _Network(store, deadline_seconds=_AUTO_VERIFY_SECONDS)
         try:
             with store.db:
-                repository = _repository(net, repo)
+                url = f'{_API}/repos/{repo}'
+                try:
+                    repository = _repository(net, repo)
+                except DiscoveryError:
+                    if net.requests:
+                        fields, _ = store.search_metadata(url)
+                        store.put_search_metadata(url, fields, _ENRICH_RETRY)
+                    return net
+                store.put_search_metadata(url, _repo_fields(repository), _ENRICH_REPO_TTL)
             stars = _count(repository.get('stargazers_count'))
             if stars is not None:
                 item['stars'] = stars
@@ -945,7 +1112,10 @@ class IndexedSkills:
         if self.offline:
             raise DiscoveryError('offline_cache_miss')
         net = net or _Network()
-        repository = repository if repository is not None else _repository(net, repo)
+        if repository is None:
+            repository = _repository(net, repo)
+            with store.db:
+                store.put_search_metadata(f'{_API}/repos/{repo}', _repo_fields(repository), _ENRICH_REPO_TTL)
         revision, tree = _head(net, repo, repository['default_branch'])
         identity = (sid, policy_key, revision)
         rejected = store.db.execute(
@@ -1042,6 +1212,11 @@ class IndexedSkills:
                         max_bytes=self.cache_max_bytes, protected_ids=protected,
                     )
                     store.record_popularity(sid, installs, stars)
+                    url = _manifest_url(repo, path, revision)
+                    if url:
+                        store.put_search_metadata(url, {'description': _text(skill.description, 2048),
+                                                        'declared_license': _text(skill.frontmatter.get('license'), 120),
+                                                        'token_estimate': skill.token_estimate}, 30 * _ENRICH_REPO_TTL)
             except BaseException:
                 shutil.rmtree(target, ignore_errors=True)
                 raise
