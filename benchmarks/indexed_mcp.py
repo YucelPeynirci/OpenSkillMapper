@@ -87,6 +87,42 @@ def connect(cli, cache, *, offline=False, trace=None, cli_python=None):
                 raise RuntimeError('MCP process exited unsuccessfully')
 
 
+def measure_repository(cli, cli_python):
+    repo = 'earthtojake/text-to-cad'
+    expected = {'cad', 'engineering-drawing', 'fea', 'pcb', 'print3d', 'render', 'robot-simulation', 'sendcutsend'}
+    drawing = f'{repo}/engineering-drawing'
+    params = {'query': repo, 'limit': 20}
+    with TemporaryDirectory(prefix='osm-repo-') as temp:
+        cache = Path(temp)
+        with (cache / 'trace').open('w+', encoding='utf-8') as trace:
+            with connect(cli, cache, trace=trace, cli_python=cli_python) as call:
+                elapsed, result = call('load_skills', {'skill_ids': [f'{repo}/cad']})
+            trace.seek(0)
+            observations = [json.loads(line) for line in trace]
+        net = {key: sum(row[key] for row in observations) for key in ('requests', 'response_bytes')}
+        assert not result['loaded_skills'] and result['failed'][0]['error_code'] == 'package_quota', result['failed']
+        assert net['requests'] == 3 and net['response_bytes'] > 0  # Repo, head and tree; no blobs.
+        with connect(cli, cache, offline=True) as call:
+            search_ms, catalog = call('search_skills', params)
+            assert {item['skill_id'] for item in catalog['results']} == {f'{repo}/{name}' for name in expected}
+            assert all(item['skill_path'] == f"skills/{item['name']}/SKILL.md" for item in catalog['results'])
+            assert {item['verification'] for item in catalog['results']} == {'rejected_at_revision', 'unverified'}
+            assert catalog['network'] == {'requests': 0, 'response_bytes': 0, 'cache_hits': 0}
+        with connect(cli, cache) as call:
+            _, verified = call('load_skills', {'skill_ids': [drawing]})
+            assert not verified['failed'], verified['failed']
+        with connect(cli, cache, offline=True) as call:
+            _, after = call('search_skills', params)
+            _, replay = call('load_skills', {'skill_ids': [drawing]})
+            assert replay == verified
+            statuses = {item['skill_id']: item['verification'] for item in after['results']}
+            assert statuses == {**dict.fromkeys((f'{repo}/{name}' for name in expected), 'unverified'),
+                                drawing: 'verified_at_revision', f'{repo}/cad': 'rejected_at_revision'}
+    return {'discovery_ms': elapsed, 'discovery_network': net, 'offline_search_ms': search_ms,
+            'offline_search_network': catalog['network'], 'statuses': statuses,
+            'pinned_revision': verified['loaded_skills'][0]['pinned_revision']}
+
+
 def measure(args):
     measurements = {query: [] for query in QUERIES}
     for _ in range(args.samples):
@@ -170,4 +206,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cli', required=True, help="Path to a venv's installed osm CLI (alongside python)")
     parser.add_argument('--samples', type=int, default=3, choices=range(1, 11))
-    print(json.dumps(measure(parser.parse_args()), indent=2))
+    parser.add_argument('--repository-only', action='store_true', help='Run only the live text-to-cad catalog check')
+    args = parser.parse_args()
+    repository = measure_repository(args.cli, str(Path(args.cli).absolute().with_name('python')))
+    summary = {} if args.repository_only else measure(args)
+    print(json.dumps({**summary, 'repository_discovery': repository}, indent=2))

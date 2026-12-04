@@ -1,6 +1,7 @@
 """Indexed metadata search and verified, LFU-cached remote packages."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import replace
@@ -153,6 +154,55 @@ class _MetadataStore:
             'CREATE INDEX IF NOT EXISTS idx_skill_rejections_recent '
             'ON skill_rejections (skill_id, basis, checked_at DESC)'
         )
+
+        self.db.execute(
+            'CREATE TABLE IF NOT EXISTS discovered_skills ('
+            'skill_id TEXT PRIMARY KEY, repo TEXT NOT NULL, path TEXT NOT NULL, '
+            'revision TEXT NOT NULL, present INTEGER NOT NULL, stars INTEGER, UNIQUE (repo, path))'
+        )
+        self.db.execute('CREATE INDEX IF NOT EXISTS idx_catalog_skills_repo ON catalog_skills (repo)')
+
+    def record_tree(self, repo: str, revision: str, paths: set[str], stars: int | None) -> dict[str, str]:
+        known = dict(self.db.execute('SELECT path, skill_id FROM discovered_skills WHERE repo = ?', (repo,)))
+        legacy = list(self.db.execute(
+            'SELECT skill_path, skill_id FROM catalog_skills WHERE repo = ? ORDER BY skill_id', (repo,),
+        ))
+        reserved = set(known.values()) | {sid for _, sid in legacy}
+        slugs = {path: _tree_slug(repo, path) for path in paths}
+        counts = Counter(slugs.values())
+        for path, sid in legacy:
+            known.setdefault(path, sid)
+        current = {}
+        for path in sorted(paths):
+            sid = known.get(path)
+            slug = slugs[path]
+            if sid is None:
+                simple = f'{repo}/{slug}'
+                if _SLUG.fullmatch(slug) and counts[slug] == 1 and simple not in reserved:
+                    sid = simple
+                else:
+                    salt = 0
+                    while True:
+                        slug = 'path-' + hashlib.sha256(f'{salt}:{path}'.encode()).hexdigest()
+                        if f'{repo}/{slug}' not in reserved and slug not in counts:
+                            break
+                        salt += 1
+                    sid = f'{repo}/{slug}'
+                reserved.add(sid)
+            current[sid] = path
+        self.db.execute('UPDATE discovered_skills SET present = 0, revision = ? '
+                        'WHERE repo = ? AND revision != ?', (revision, repo, revision))
+        self.db.executemany(
+            'INSERT INTO discovered_skills VALUES (?, ?, ?, ?, 0, ?) ON CONFLICT DO NOTHING',
+            ((sid, repo, path, revision, stars) for path, sid in legacy if path not in paths),
+        )
+        self.db.executemany(
+            'INSERT INTO discovered_skills VALUES (?, ?, ?, ?, 1, ?) ON CONFLICT (skill_id) DO UPDATE SET '
+            'revision = excluded.revision, present = 1, stars = excluded.stars '
+            'WHERE present = 0 OR revision != excluded.revision OR stars IS NOT excluded.stars',
+            ((sid, repo, path, revision, stars) for sid, path in current.items()),
+        )
+        return current
 
     def record_popularity(self, sid: str, installs: int | None, stars: int | None) -> None:
         if installs is not None or stars is not None:
@@ -537,7 +587,23 @@ def _tree(net: _Network, repo: str, tree: str) -> dict[str, dict]:
     return entries
 
 
-def _files(entries: dict, skill: str) -> list[tuple[str, int, str]]:
+def _tree_slug(repo: str, path: str) -> str:
+    return path.rsplit('/', 2)[-2].lower() if '/' in path else repo.split('/', 1)[1]
+
+
+def _manifests(entries: dict[str, dict]) -> set[str]:
+    paths = set()
+    for path, row in entries.items():
+        if path.rsplit('/', 1)[-1] != 'SKILL.md' or row.get('type') == 'tree':
+            continue
+        try:
+            paths.add(_path(path))
+        except DiscoveryError:
+            continue  # Do not offer IDs for paths that cannot be safely materialized.
+    return paths
+
+
+def _files(entries: dict, skill: str, manifests: set[str]) -> list[tuple[str, int, str]]:
     _path(skill)
     prefix = skill.removesuffix('SKILL.md')
     selected = {path for path, row in entries.items() if row.get('type') != 'tree' and (
@@ -545,6 +611,12 @@ def _files(entries: dict, skill: str) -> list[tuple[str, int, str]]:
             path == skill or path.split('/', 1)[0] in {'references', 'templates', 'scripts', 'assets'}
         )
     )}
+    # Descendant skills own their subtrees. Never add their manifests or files
+    # to the selected package. Alternate or unsafe manifests still fail the gate.
+    nested = {PurePosixPath(path).parent for path in manifests if path != skill and path.startswith(prefix)
+              and entries[path].get('type') == 'blob' and entries[path].get('mode') in {'100644', '100755'}}
+    if nested:
+        selected = {path for path in selected if not nested.intersection(PurePosixPath(path).parents)}
     if skill not in selected or sum(path.rsplit('/', 1)[-1] in SKILL_FILENAMES for path in selected) != 1:
         raise DiscoveryError('nested_or_invalid_package')
     current = PurePosixPath(skill).parent
@@ -662,13 +734,14 @@ class IndexedSkills:
                 if candidate is not None:
                     key, item = candidate
                     results.setdefault(key, item)
+        provider_ids = frozenset(results)
         for item in catalog.search_skills(query, limit=limit)['results']:
             results[item['skill_id'].lower()] = item
         with self._lock, self._store() as db:
             store = _MetadataStore(db)
             verified, recent = self._search_catalog(store, results, parts, limit, _policy_key(catalog))
             if not self.offline and not store.is_rate_limited('github'):
-                net = self._auto_verify(store, catalog, results, verified, recent)
+                net = self._auto_verify(store, catalog, results, verified, recent, provider_ids)
                 if net is not None:
                     requests += net.requests
                     received += net.bytes
@@ -683,7 +756,8 @@ class IndexedSkills:
         remote_ids = tuple(key for key, item in results.items() if item['verification'] == 'unverified')
         sql = ('SELECT c.skill_id, c.repo, c.name, c.description, c.token_estimate, c.revision, '
                'p.installs, p.stars FROM catalog_skills c LEFT JOIN skill_popularity p USING (skill_id) '
-               'WHERE c.basis = ? AND ')
+               'LEFT JOIN discovered_skills d ON d.repo = c.repo AND d.path = c.skill_path '
+               'WHERE c.basis = ? AND d.present IS NOT 0 AND ')
         rows = {}
         if remote_ids:
             ids = ','.join('?' for _ in remote_ids)
@@ -708,13 +782,16 @@ class IndexedSkills:
                               stars=stars if stars is not None else result.get('stars'),
                               verification='verified_at_revision', pinned_revision=revision)
                 verified.add(key)
+        self._search_discovered(store, results, parts, limit)
         recent = set()
-        for key in remote_ids:
-            if key in verified:
+        for key, item in results.items():
+            if key in verified or item['verification'] != 'unverified' or not _provider_id(key):
                 continue
+            observed = item.get('observed_revision')
             rejection = store.db.execute(
                 'SELECT revision, code, reason, checked_at FROM skill_rejections '
-                'WHERE skill_id = ? AND basis = ? ORDER BY checked_at DESC LIMIT 1', (key, basis),
+                'WHERE skill_id = ? AND basis = ? AND (? IS NULL OR revision = ?) '
+                'ORDER BY checked_at DESC LIMIT 1', (key, basis, observed, observed),
             ).fetchone()
             if rejection:
                 revision, code, reason, checked_at = rejection
@@ -724,7 +801,35 @@ class IndexedSkills:
                     recent.add(key)
         return verified, recent
 
-    def _auto_verify(self, store, catalog, results, verified, recent):
+    @staticmethod
+    def _observe_result(item, path, revision, present, stars):
+        item.update(skill_path=path, observed_revision=revision)
+        if item['stars'] is None:
+            item['stars'] = stars
+        if not present:
+            item['verification'] = 'missing_at_revision'
+
+    def _search_discovered(self, store, results, parts, limit):
+        sql = 'SELECT skill_id, repo, path, revision, present, stars FROM discovered_skills WHERE '
+        literal = ' OR '.join('instr(skill_id, ?) OR instr(lower(substr(path, 1, length(path) - 8)), ?)'
+                              for _ in parts)
+        args = tuple(part.lower() for part in parts for _ in range(2))
+        if results:
+            ids = tuple(results)
+            placeholders = ','.join('?' for _ in ids)
+            rows = list(store.db.execute(sql + f'skill_id IN ({placeholders})', ids))
+        else:
+            rows = []
+        rows.extend(store.db.execute(sql + f'({literal}) ORDER BY present DESC, skill_id LIMIT ?', (*args, limit)))
+        for key, repo, path, revision, present, stars in rows:
+            item = results.setdefault(key, {
+                'skill_id': key, 'source': repo, 'name': _tree_slug(repo, path), 'description': None,
+                'token_estimate': None, 'installs': None, 'stars': None, 'verification': 'unverified',
+            })
+            if item['verification'] != 'verified_at_ingestion':
+                self._observe_result(item, path, revision, present, stars)
+
+    def _auto_verify(self, store, catalog, results, verified, recent, provider_ids):
         best = {metric: max((results[key][metric] for key in verified if results[key][metric] is not None),
                             default=None) for metric in _POPULARITY_GAPS}
 
@@ -738,7 +843,9 @@ class IndexedSkills:
                       if results[key]['source'] and results[key]['stars'] is not None}
         candidate = probe = None
         for key, item in results.items():
-            if key in verified or not _provider_id(key):
+            if key not in provider_ids or key in verified or item['verification'] not in {
+                'unverified', 'rejected_at_revision',
+            } or not _provider_id(key):
                 continue
             repo = key.rsplit('/', 1)[0]
             if item['stars'] is None:
@@ -786,6 +893,11 @@ class IndexedSkills:
             for field in ('error_code', 'reason'):
                 item.pop(field, None)
             verified.add(key)
+        observation = store.db.execute(
+            'SELECT path, revision, present, stars FROM discovered_skills WHERE skill_id = ?', (key,),
+        ).fetchone()
+        if observation:
+            self._observe_result(item, *observation)
         return net
 
     def _read_or_fetch(self, store: _MetadataStore, repo: str, slug: str,
@@ -837,17 +949,24 @@ class IndexedSkills:
                        row, installs, stars):
         sid = f'{repo}/{slug}'
         entries = _tree(net, repo, tree)
-        candidates = sorted(path for path in entries if (
-            path.endswith(f'/{slug}/SKILL.md') or path == f'{slug}/SKILL.md'
-        ))
-        if not candidates and 'SKILL.md' in entries:
-            candidates = ['SKILL.md']
-        if not candidates:
-            raise DiscoveryError('skill_not_at_pinned_revision')
-        if len(candidates) != 1:
-            raise DiscoveryError('ambiguous_skill_path')
-        path = candidates[0]
-        files = _files(entries, path)
+        manifests = _manifests(entries)
+        with store.db:
+            store.db.execute('BEGIN IMMEDIATE')
+            identities = store.record_tree(repo, revision, manifests, stars)
+        path = identities.get(sid)
+        if path is None:
+            if store.db.execute('SELECT 1 FROM discovered_skills WHERE skill_id = ?', (sid,)).fetchone() or (
+                row and row[1] not in manifests
+            ):
+                raise DiscoveryError('skill_not_at_pinned_revision')
+            matches = [path for path in manifests if path != 'SKILL.md' and _tree_slug(repo, path) == slug]
+            if matches:
+                # A bare provider slug cannot resolve a collision or override a reserved ID.
+                raise DiscoveryError('ambiguous_skill_path')
+            if 'SKILL.md' not in manifests:
+                raise DiscoveryError('skill_not_at_pinned_revision')
+            path = 'SKILL.md'  # Existing root aliases still require the declared name below.
+        files = _files(entries, path, manifests)
         with tempfile.TemporaryDirectory(prefix='stage-', dir=self.root) as directory:
             stage = Path(directory)
             for rel, size, oid in files:
@@ -860,7 +979,7 @@ class IndexedSkills:
                 dest.chmod(0o600)
             package = stage / PurePosixPath(path).parent
             skill = parse_skill_dir(package)
-            if path == 'SKILL.md' and slug not in {skill.name.lower(), repo.split('/')[1]}:
+            if path == 'SKILL.md' and sid not in identities and slug not in {skill.name.lower(), repo.split('/')[1]}:
                 raise DiscoveryError('skill_not_at_pinned_revision')
             size_on_disk = sum(size for _, size, _ in files)
             if size_on_disk > self.cache_max_bytes:

@@ -88,7 +88,7 @@ def upstream(monkeypatch):
             entries.append({'path': path, 'size': len(data), 'sha': oid, 'type': 'blob',
                             'mode': '120000' if path.endswith('outside.md') else '100644'})
         if rel == f'git/trees/{TREE}':
-            return Response(json.dumps({'sha': TREE, 'truncated': False, 'tree': entries}).encode())
+            return Response(json.dumps({'sha': TREE, 'truncated': head.get('truncated', False), 'tree': entries}).encode())
         assert rel.startswith('git/blobs/')
         return Response(by_hash[rel.rsplit('/', 1)[1]])
 
@@ -335,6 +335,84 @@ def test_pinned_rejections_survive_restart_and_new_sha_is_checked(tmp_path, upst
     refreshed = make_server(tmp_path).call_tool('search_skills', {'query': 'retry'})['results'][0]
     assert refreshed['verification'] == 'verified_at_revision' and refreshed['pinned_revision'] == 'c' * 40
     assert 'reason' not in refreshed
+
+
+def test_tree_discovery_is_metadata_only_and_rejections_are_independent(tmp_path, upstream):
+    packages, calls, _, _ = upstream
+    server = make_server(tmp_path, cache_max_skills=1)
+    assert load(server, 'bad-license')['failed'][0]['error_code'] == 'license_rejected'
+    assert len(calls) == 4  # Repository, head, tree, and only the selected manifest.
+    assert calls[-1].path == blob_path(packages['skills/bad-license/SKILL.md'])
+    assert cache_rows(server) == {}
+
+    offline = make_server(tmp_path, offline=True)
+    result = offline.call_tool('search_skills', {'query': REPO})
+    by_name = {item['name']: item for item in result['results']}
+    assert set(by_name) == {path.split('/')[-2] for path in packages if path.endswith('/SKILL.md')}
+    assert by_name['bad-license']['verification'] == 'rejected_at_revision'
+    assert all(item['verification'] == 'unverified' for name, item in by_name.items() if name != 'bad-license')
+    assert by_name['beta']['skill_path'] == 'skills/beta/SKILL.md'
+    assert by_name['beta']['observed_revision'] == REV
+    assert by_name['beta']['token_estimate'] is None
+    assert result['network']['requests'] == 0 and len(calls) == 4
+    assert offline.call_tool('search_skills', {'query': 'out-of-scope'})['results'] == [by_name['out-of-scope']]
+
+    assert load(server, 'beta')['loaded_skills']
+    assert list(cache_rows(server)) == ['beta']
+    assert load(server, 'gamma')['loaded_skills']
+    rows = cache_rows(server)
+    assert rows['gamma'][:2] == (1, 1) and rows['beta'][0] == 0
+    assert offline.call_tool('search_skills', {'query': 'beta'})['results'][0]['verification'] == 'verified_at_revision'
+
+
+def test_removed_paths_are_marked_only_after_complete_tree_and_ids_are_not_reused(tmp_path, upstream):
+    packages, _, _, head = upstream
+    server = make_server(tmp_path)
+    assert load(server, 'alpha')['loaded_skills']
+    old = packages.pop('skills/alpha/SKILL.md')
+    packages['replacement/alpha/SKILL.md'] = old
+    head['commit']['sha'] = 'c' * 40
+    head['truncated'] = True
+    assert load(server, 'beta')['failed'][0]['error_code'] == 'incomplete_git_tree'
+    offline = make_server(tmp_path, offline=True)
+    args = {'query': 'alpha'}
+    assert len(offline.call_tool('search_skills', args)['results']) == 1
+    assert offline.call_tool('search_skills', args)['results'][0]['verification'] == 'verified_at_revision'
+    head['truncated'] = False
+    assert load(server, 'beta')['loaded_skills']
+    replacement, missing = offline.call_tool('search_skills', args)['results']
+    assert replacement['skill_id'] != f'{REPO}/alpha' and replacement['verification'] == 'unverified'
+    assert missing['skill_id'] == f'{REPO}/alpha' and missing['verification'] == 'missing_at_revision'
+    assert missing['observed_revision'] == 'c' * 40
+    assert load(offline, 'alpha')['loaded_skills'][0]['pinned_revision'] == REV
+    assert server.call_tool('load_skills', {'skill_ids': [replacement['skill_id']]})['loaded_skills']
+    packages['skills/alpha/SKILL.md'] = old
+    head['commit']['sha'] = 'd' * 40
+    assert load(server, 'gamma')['loaded_skills']
+    restored = {item['skill_id']: item for item in offline.call_tool('search_skills', args)['results']}
+    assert restored[f'{REPO}/alpha']['verification'] == 'verified_at_revision'
+    assert restored[f'{REPO}/alpha']['observed_revision'] == 'd' * 40
+
+
+def test_nested_and_colliding_paths_resolve_to_independent_packages(tmp_path, upstream):
+    packages, calls, _, _ = upstream
+    packages['skills/alpha/child/SKILL.md'] = markdown('child', license='PROPRIETARY')
+    packages['another/child/SKILL.md'] = markdown('child')
+    server = make_server(tmp_path)
+    assert load(server, 'alpha')['loaded_skills']
+    assert len(calls) == 5  # Parent manifest and note, no descendant blobs.
+    offline = make_server(tmp_path, offline=True)
+    args = {'query': 'child'}
+    good, bad = offline.call_tool('search_skills', args)['results']
+    if good['skill_path'].startswith('skills/'):
+        good, bad = bad, good
+    assert good['skill_id'] != bad['skill_id'] and good['verification'] == bad['verification'] == 'unverified'
+    report = server.call_tool('load_skills', {'skill_ids': [bad['skill_id'], good['skill_id']]})
+    assert report['failed'][0]['skill_id'] == bad['skill_id']
+    assert report['failed'][0]['error_code'] == 'license_rejected'
+    assert report['loaded_skills'][0]['skill_id'] == good['skill_id']
+    statuses = {item['skill_id']: item['verification'] for item in offline.call_tool('search_skills', args)['results']}
+    assert statuses == {good['skill_id']: 'verified_at_revision', bad['skill_id']: 'rejected_at_revision'}
 
 
 MIT_TEXT = b'MIT License\nPermission is hereby granted, free of charge.\nThe software is provided "as is".\n'
