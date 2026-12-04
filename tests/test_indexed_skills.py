@@ -57,6 +57,7 @@ def upstream(monkeypatch):
         'growth': [hit('gamma', installs=1500), hit('beta', installs=1800), hit('alpha', installs=20)],
         'rejection': [hit('bad-security', installs=5000), hit('beta', installs=3000), hit('alpha', installs=20)],
         'retry': [hit('bad-security', installs=6000), hit('alpha', installs=20)],
+        'stale index': [hit('removed', installs=10000), hit('beta', installs=10)],
         'star growth': [dict(hit('beta'), id='example/other/beta', source='example/other'), hit('alpha')],
     }
     calls = []
@@ -443,3 +444,16 @@ def test_conflicting_license_reports_both_detected_licenses(tmp_path, upstream):
     failure = load(make_server(tmp_path), 'alpha')['failed'][0]
     assert failure['error_code'] == 'license_rejected'
     assert all(word in failure['reason'] for word in ('MIT', 'Apache-2.0', 'Conflicting LICENSE'))
+
+
+def test_provider_only_stale_slug_is_marked_without_more_github_requests(tmp_path, upstream):
+    _, calls, _, _ = upstream
+    server = make_server(tmp_path)
+    assert load(server, 'alpha')['loaded_skills']
+    calls.clear()
+    d = server.call_tool('search_skills', {'query': 'stale index'})
+    by_id = {item['skill_id']: item for item in d['results']}
+    assert by_id[f'{REPO}/removed']['verification'] == 'missing_at_revision'
+    assert by_id[f'{REPO}/removed']['observed_revision'] == REV
+    assert by_id[f'{REPO}/beta']['verification'] == 'unverified'
+    assert len(calls) == 1 and calls[0].netloc == 'skills.sh'

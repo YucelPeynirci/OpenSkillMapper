@@ -161,6 +161,8 @@ class _MetadataStore:
             'revision TEXT NOT NULL, present INTEGER NOT NULL, stars INTEGER, UNIQUE (repo, path))'
         )
         self.db.execute('CREATE INDEX IF NOT EXISTS idx_catalog_skills_repo ON catalog_skills (repo)')
+        self.db.execute('CREATE TABLE IF NOT EXISTS repo_tree_observations ('
+                        'repo TEXT PRIMARY KEY, revision TEXT NOT NULL)')
 
     def record_tree(self, repo: str, revision: str, paths: set[str], stars: int | None) -> dict[str, str]:
         known = dict(self.db.execute('SELECT path, skill_id FROM discovered_skills WHERE repo = ?', (repo,)))
@@ -202,6 +204,8 @@ class _MetadataStore:
             'WHERE present = 0 OR revision != excluded.revision OR stars IS NOT excluded.stars',
             ((sid, repo, path, revision, stars) for sid, path in current.items()),
         )
+        self.db.execute('INSERT INTO repo_tree_observations VALUES (?, ?) '
+                        'ON CONFLICT(repo) DO UPDATE SET revision = excluded.revision', (repo, revision))
         return current
 
     def record_popularity(self, sid: str, installs: int | None, stars: int | None) -> None:
@@ -828,6 +832,27 @@ class IndexedSkills:
             })
             if item['verification'] != 'verified_at_ingestion':
                 self._observe_result(item, path, revision, present, stars)
+        # A complete observed tree can disprove a stale provider-only slug.
+        # Do not guess root aliases or resolve colliding directory names here.
+        observations = {}
+        for key, item in results.items():
+            identity = _provider_id(key)
+            if not identity or item['verification'] != 'unverified' or 'observed_revision' in item:
+                continue
+            repo, slug = identity
+            if repo not in observations:
+                observation = store.db.execute(
+                    'SELECT revision FROM repo_tree_observations WHERE repo = ?', (repo,),
+                ).fetchone()
+                paths = set()
+                if observation:
+                    paths = {path for (path,) in store.db.execute(
+                        'SELECT path FROM discovered_skills WHERE repo = ? AND present = 1', (repo,),
+                    )}
+                observations[repo] = (observation, paths)
+            observation, paths = observations[repo]
+            if observation and 'SKILL.md' not in paths and not any(_tree_slug(repo, p) == slug for p in paths):
+                item.update(verification='missing_at_revision', observed_revision=observation[0])
 
     def _auto_verify(self, store, catalog, results, verified, recent, provider_ids):
         best = {metric: max((results[key][metric] for key in verified if results[key][metric] is not None),
