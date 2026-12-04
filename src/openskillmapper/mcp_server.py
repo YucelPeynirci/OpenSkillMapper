@@ -30,6 +30,11 @@ from .sources import DEFAULT_CACHE_DIR, refresh_trusted_sources
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
 _MAX_HTTP_BODY_BYTES = 2 * 1024 * 1024
+_SEARCH_QUERY_GUIDANCE = (
+    "Use public search expressions, preferably 1–3 words each. Separate independent capabilities "
+    "with commas (e.g. game-design, playwright, neural-network). Avoid long or overly specific queries. "
+    "If results are insufficient or the selected skill cannot be loaded, search again with broader keywords."
+)
 
 
 def _is_loopback_origin(origin: str) -> bool:
@@ -100,24 +105,25 @@ class MCPServer:
     def server_instructions(self) -> str:
         return (
             f"OpenSkillMapper provides {self._catalog_summary_text()}. "
-            "Use a two-stage workflow: (1) call `search_skills` with comma-separated keywords or short "
-            "phrases (e.g. 'postgresql, security audit') to inspect matching skill metadata and token "
-            "estimates, then (2) call `load_skills` with the exact `skill_ids` you choose to retrieve "
+            "Use a two-stage workflow: (1) call `search_skills` to inspect matching skill metadata "
+            "and token estimates, then (2) call `load_skills` with the exact `skill_ids` you choose to retrieve "
             "verified original SKILL.md contents in one call. Use `load_skill_file` only when you need "
-            "a specific supporting file."
+            f"a specific supporting file. {_SEARCH_QUERY_GUIDANCE}"
         )
 
     def list_tools(self) -> list[dict[str, Any]]:
         tools: list[dict[str, Any]] = [
             {
                 "name": "search_skills",
-                "description": "Rank skills.sh and local metadata matches for comma-separated public keywords. "
-                               "Up to three candidates may be enriched; at most one may be verified. "
-                               "Returns metadata, not instructions. Do not submit secrets.",
+                "description": (
+                    f"Rank skills.sh and local metadata matches. {_SEARCH_QUERY_GUIDANCE} "
+                    "Up to three candidates may be enriched; at most one may be verified. "
+                    "Returns metadata, not instructions. Do not submit secrets."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "query": {"type": "string", "maxLength": 512},
+                        "query": {"type": "string", "maxLength": 512, "description": _SEARCH_QUERY_GUIDANCE},
                         "limit": {"type": "integer", "default": 10, "minimum": 1, "maximum": 50},
                     },
                     "required": ["query"],

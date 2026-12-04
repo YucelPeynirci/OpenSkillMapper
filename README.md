@@ -7,7 +7,7 @@ OpenSkillMapper is a small MCP service for finding Agent Skills and loading the 
 Requires Python 3.10+. Install a tested, pinned wheel in an isolated environment:
 
 ```sh
-uv tool install /path/to/openskillmapper-0.15.0-py3-none-any.whl
+uv tool install /path/to/openskillmapper-0.15.1-py3-none-any.whl
 ```
 
 Use standard MCP `stdio` or optional Streamable HTTP (loopback by default):
@@ -37,6 +37,8 @@ The HTTP endpoint defaults to `http://127.0.0.1:8765/mcp`. For common JSON-based
 | `search_skills(query, limit=10)` | Returns `skill_id`, `name`, `description`, `source`, `token_estimate`, `installs`, `stars`, `declared_license`, `repository_pushed_at`, and `verification` without returning instructions. Unknown metadata is `null`. `errors` reports index failures; `network` counts requests, response-body bytes, and cache hits, including enrichment and optional automatic verification. |
 | `load_skills(skill_ids, token_budget?)` | Loads up to 20 exact IDs in input order. Returns the original `SKILL.md` text and inventories supporting files without returning their bodies. Checks trust, license, static security, and integrity. Each unsuccessful ID has an `error_code` and a human-readable `reason` in `failed`; other IDs still load. The optional budget skips whole skills rather than truncating them. |
 | `load_skill_file(skill_id, file_path, offset?, max_chars?)` | Reads a specific hash-verified UTF-8 supporting file with pagination. Refuses unverified paths and never executes files. |
+
+Prefer **1–3 words per search expression** and separate independent capabilities with commas, for example `game-design, playwright, neural-network`. Avoid long or overly specific queries. If the results are insufficient or the selected skill cannot be loaded, search again with broader keywords. This is guidance, not a query limit or an automatic retry.
 
 Search ranks provider hits and local metadata matches together by query relevance, installs, GitHub stars, and provider order. Verification is a bonus rather than a guarantee of first place; rejected, missing, and known older revisions are demoted. `verified_at_ingestion` is local; `verified_at_revision` is a historical GitHub verification at the returned `pinned_revision`, even after LFU eviction. Loading still checks integrity. `rejected_at_revision` includes the rejected SHA, `error_code`, and `reason`.
 
