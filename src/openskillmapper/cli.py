@@ -114,6 +114,8 @@ def _cmd_search(args: argparse.Namespace) -> int:
                   f"stars={item['stars']}")
             if item.get("pinned_revision"):
                 print(f"  revision: {item['pinned_revision']}")
+            if item.get("observed_revision"):
+                print(f"  observed: {item['observed_revision']} {item['skill_path']}")
             if item.get("reason"):
                 print(f"  {item['reason']}")
             if item["description"] is not None:

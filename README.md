@@ -7,7 +7,7 @@ OpenSkillMapper is a small MCP service for finding Agent Skills and loading the 
 Requires Python 3.10+. Install a tested, pinned wheel in an isolated environment:
 
 ```sh
-uv tool install /path/to/openskillmapper-0.13.0-py3-none-any.whl
+uv tool install /path/to/openskillmapper-0.14.0-py3-none-any.whl
 ```
 
 Use standard MCP `stdio` or optional Streamable HTTP (loopback by default):
@@ -38,7 +38,9 @@ The HTTP endpoint defaults to `http://127.0.0.1:8765/mcp`. For common JSON-based
 | `load_skills(skill_ids, token_budget?)` | Loads up to 20 exact IDs in input order. Returns the original `SKILL.md` text and inventories supporting files without returning their bodies. Checks trust, license, static security, and integrity. Each unsuccessful ID has an `error_code` and a human-readable `reason` in `failed`; other IDs still load. The optional budget skips whole skills rather than truncating them. |
 | `load_skill_file(skill_id, file_path, offset?, max_chars?)` | Reads a specific hash-verified UTF-8 supporting file with pagination. Refuses unverified paths and never executes files. |
 
-Search recognizes a provider hit or a literal match in the verified catalog. `verified_at_ingestion` is local; `verified_at_revision` is a historical GitHub verification at the returned `pinned_revision`, even after LFU eviction. Loading still checks integrity. `rejected_at_revision` includes the last recorded rejected SHA, `error_code`, and `reason`; it does not describe a newer upstream commit. All other results are `unverified`.
+Search recognizes a provider hit or a literal match in the local metadata catalog. `verified_at_ingestion` is local; `verified_at_revision` is a historical GitHub verification at the returned `pinned_revision`, even after LFU eviction. Loading still checks integrity. `rejected_at_revision` includes the rejected SHA, `error_code`, and `reason`; it does not describe a newer upstream commit.
+
+When a load or automatic check reads a complete GitHub tree, it also catalogs the repository's `SKILL.md` paths without extra requests or sibling downloads. Subsequent related searches can find those entries even offline. Results from the tree include `skill_path` and `observed_revision`; the latter is the last observed commit, not necessarily today's upstream head or the `pinned_revision` of a verified package. Newly discovered siblings are `unverified`, with description and token estimate unset unless the provider has them. `missing_at_revision` means the path was absent from the last complete tree; it is not promoted or automatically verified. Explicitly loaded historical packages remain usable while cached and intact.
 
 With a comparable verified match, search may check one new candidate: at least 2× the best known verified count and at least 1,000 more installs or 500 more GitHub stars. If stars are missing, search may use its one candidate slot to look up public repository metadata. With no comparable baseline, an explicit load can seed the catalog. The agent still chooses which IDs to load; popularity never grants trust. `--offline` disables index queries and new remote verification; verified catalog metadata and cached packages remain usable. **Do not submit secrets or private project details in online queries.**
 
