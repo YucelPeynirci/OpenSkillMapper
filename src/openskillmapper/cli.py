@@ -110,7 +110,12 @@ def _cmd_search(args: argparse.Namespace) -> int:
     else:
         for item in payload["results"]:
             print(f"{item['skill_id']} ({item['name']}) [{item['verification']}] "
-                  f"source={item['source']} tokens={item['token_estimate']} installs={item['installs']}")
+                  f"source={item['source']} tokens={item['token_estimate']} installs={item['installs']} "
+                  f"stars={item['stars']}")
+            if item.get("pinned_revision"):
+                print(f"  revision: {item['pinned_revision']}")
+            if item.get("reason"):
+                print(f"  {item['reason']}")
             if item["description"] is not None:
                 print(f"  {item['description']}")
         for error in payload["errors"]:

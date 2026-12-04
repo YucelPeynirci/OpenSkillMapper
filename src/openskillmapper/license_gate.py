@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import stat
 from pathlib import Path
 
 from openskillmapper.models import LicenseCategory, LicensePolicy, LicenseVerdict, SkillRecord
@@ -131,18 +133,26 @@ def _detect_license_from_text(text: str) -> str | None:
     return None
 
 
+def _read_license_text(path: Path) -> str | None:
+    if path.is_symlink() or not path.is_file():
+        return None
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    with os.fdopen(os.open(path, flags), 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            return None
+        return stream.read(12000).decode('utf-8', errors='replace')
+
+
 def _find_license_file(skill_dir: Path, stop_at: Path | None = None) -> tuple[str | None, Path | None]:
     current = skill_dir.resolve()
-    boundary = stop_at.resolve() if stop_at else current.parent
-    for _ in range(4):
+    boundary = stop_at.resolve() if stop_at is not None else current.parent
+    while current.is_relative_to(boundary):
         for fname in _LICENSE_FILENAMES:
             candidate = current / fname
-            if candidate.is_file():
-                text = candidate.read_text(encoding="utf-8", errors="replace")[:12000]
-                detected = _detect_license_from_text(text)
-                if detected:
-                    return detected, candidate
-        if current == boundary or current.parent == current:
+            text = _read_license_text(candidate)
+            if text is not None and (detected := _detect_license_from_text(text)):
+                return detected, candidate
+        if current == boundary:
             break
         current = current.parent
     return None, None

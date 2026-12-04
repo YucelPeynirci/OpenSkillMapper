@@ -7,7 +7,7 @@ OpenSkillMapper is a small MCP service for finding Agent Skills and loading the 
 Requires Python 3.10+. Install a tested, pinned wheel in an isolated environment:
 
 ```sh
-uv tool install /path/to/openskillmapper-0.12.0-py3-none-any.whl
+uv tool install /path/to/openskillmapper-0.13.0-py3-none-any.whl
 ```
 
 Use standard MCP `stdio` or optional Streamable HTTP (loopback by default):
@@ -34,13 +34,15 @@ The HTTP endpoint defaults to `http://127.0.0.1:8765/mcp`. For common JSON-based
 
 | Tool | Behavior |
 | --- | --- |
-| `search_skills(query, limit=10)` | Sends each comma-separated keyword or short phrase directly to the public skills.sh index. Preserves provider order within each expression, merges lists round-robin, removes duplicates, and appends literal matches from the local catalog if space remains. Returns metadata only: `skill_id`, `name`, `description`, `source`, `token_estimate`, `installs`, and `verification`. An unavailable field is `null`. Remote results are always labeled `unverified`; locally ingested results are labeled `verified_at_ingestion` until rechecked during loading. `errors` and `network` distinguish provider trouble from an empty result and record requests, response-body bytes, and cache hits. |
+| `search_skills(query, limit=10)` | Returns metadata only: `skill_id`, `name`, `description`, `source`, `token_estimate`, `installs`, `stars` (GitHub repository stars), and `verification`. Unknown metadata is `null`. Relevant verified skills come first; other results follow the provider's deduplicated round-robin order. `errors` reports index failures; `network` counts requests, response-body bytes, and cache hits, including the optional automatic verification. |
 | `load_skills(skill_ids, token_budget?)` | Loads up to 20 exact IDs in input order. Returns the original `SKILL.md` text and inventories supporting files without returning their bodies. Checks trust, license, static security, and integrity. Each unsuccessful ID has an `error_code` and a human-readable `reason` in `failed`; other IDs still load. The optional budget skips whole skills rather than truncating them. |
 | `load_skill_file(skill_id, file_path, offset?, max_chars?)` | Reads a specific hash-verified UTF-8 supporting file with pagination. Refuses unverified paths and never executes files. |
 
-The agent supplies public keywords and chooses which IDs to load. The mapper does not interpret tasks, score candidates, select skills, or compose instructions. `--offline` disables index queries and new remote loads; local metadata and previously verified packages remain usable. **Do not submit secrets or private project details in online queries.**
+Search recognizes a provider hit or a literal match in the verified catalog. `verified_at_ingestion` is local; `verified_at_revision` is a historical GitHub verification at the returned `pinned_revision`, even after LFU eviction. Loading still checks integrity. `rejected_at_revision` includes the last recorded rejected SHA, `error_code`, and `reason`; it does not describe a newer upstream commit. All other results are `unverified`.
 
-Optional tools: `refresh_skills` for explicit source management (`--sources-config`) and `audit_skill` for directories explicitly allowed with `--allow-dir`. MCP resources expose ingested local-catalog skills. No source scan or audit is triggered by `search_skills`.
+With a comparable verified match, search may check one new candidate: at least 2× the best known verified count and at least 1,000 more installs or 500 more GitHub stars. If stars are missing, search may use its one candidate slot to look up public repository metadata. With no comparable baseline, an explicit load can seed the catalog. The agent still chooses which IDs to load; popularity never grants trust. `--offline` disables index queries and new remote verification; verified catalog metadata and cached packages remain usable. **Do not submit secrets or private project details in online queries.**
+
+Optional tools: `refresh_skills` for explicit source management (`--sources-config`) and `audit_skill` for directories explicitly allowed with `--allow-dir`. MCP resources expose ingested local-catalog skills. Search does not rescan explicitly ingested sources.
 
 ### CLI and Python
 
