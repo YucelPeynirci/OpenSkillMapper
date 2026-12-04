@@ -831,7 +831,9 @@ class IndexedSkills:
             for key, item in results.items():
                 self._cached_search_metadata(store, key, item)
             if not self.offline and not store.is_rate_limited('github'):
-                auto = self._auto_verify(store, catalog, results, verified, recent, provider_ids)
+                ranked = _ranked(results, parts, provider_rank)
+                probe_ids = set([key for key in ranked if key in provider_ids][:_ENRICH_LIMIT])
+                auto = self._auto_verify(store, catalog, results, verified, recent, provider_ids, probe_ids)
                 if auto is not None:
                     requests += auto.requests
                     received += auto.bytes
@@ -1008,7 +1010,7 @@ class IndexedSkills:
             if observation and 'SKILL.md' not in paths and not any(_tree_slug(repo, p) == slug for p in paths):
                 item.update(verification='missing_at_revision', observed_revision=observation[0])
 
-    def _auto_verify(self, store, catalog, results, verified, recent, provider_ids):
+    def _auto_verify(self, store, catalog, results, verified, recent, provider_ids, probe_ids):
         best = {metric: max((results[key][metric] for key in verified if results[key][metric] is not None),
                             default=None) for metric in _POPULARITY_GAPS}
 
@@ -1041,7 +1043,7 @@ class IndexedSkills:
                                 item['stars'] = _count(repository.get('stargazers_count'))
                         except (ValueError, RecursionError):
                             pass
-                    elif probe is None and key not in recent and not fields:
+                    elif probe is None and key in probe_ids and key not in recent and not fields:
                         probe = key
             if key not in recent and candidate is None and any(exceeds(metric, item[metric]) for metric in best):
                 candidate = key

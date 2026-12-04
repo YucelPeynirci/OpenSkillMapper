@@ -63,6 +63,8 @@ def upstream(monkeypatch):
                              hit('gamma', installs=7000), hit('bad-file', installs=1)],
         'unknown paths': [dict(hit('tool'), id=f'example/{repo}/tool', source=f'example/{repo}')
                           for repo in ('missing', 'other', 'project', 'fourth')],
+        'warm shortlist': [hit('alpha', installs=10000), hit('beta', installs=5000), hit('gamma', installs=5000),
+                           dict(hit('tool'), id='example/fourth/tool', source='example/fourth')],
         'star growth': [dict(hit('beta'), id='example/other/beta', source='example/other'), hit('alpha')],
     }
     calls = []
@@ -371,6 +373,20 @@ def test_install_growth_is_one_full_verification_and_steady_warm_is_free(tmp_pat
     assert warm['results'] == result['results']
     assert warm['network'] == {'requests': 0, 'response_bytes': 0, 'cache_hits': 1}
     assert load(make_server(tmp_path, offline=True), 'gamma')['loaded_skills'] and len(calls) == 6
+
+
+def test_warm_shortlist_does_not_probe_lower_ranked_repositories(tmp_path, upstream):
+    _, calls, _, _ = upstream
+    server = make_server(tmp_path)
+    assert load(server, 'alpha')['loaded_skills']
+    calls.clear()
+    args = {'query': 'warm shortlist'}
+    cold = server.call_tool('search_skills', args)
+    assert cold['results'][-1]['skill_id'] == 'example/fourth/tool'
+    warm = make_server(tmp_path).call_tool('search_skills', args)
+    assert warm['results'] == cold['results']
+    assert warm['network']['requests'] == warm['network']['response_bytes'] == 0
+    assert not any(call.path == '/repos/example/fourth' for call in calls)
 
 
 def test_auto_verification_respects_deadline_and_does_not_cache_timeout(tmp_path, upstream, monkeypatch):
