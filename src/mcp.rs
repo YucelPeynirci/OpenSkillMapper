@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 const SUPPORTED_PROTOCOL_VERSIONS: [&str; 2] = ["2025-03-26", "2024-11-05"];
-const MAX_HTTP_BODY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 const SEARCH_GUIDANCE: &str = "Use public search expressions, preferably 1–3 words each. Separate independent \
 capabilities with commas (e.g. game-design, playwright, neural-network). Avoid long or overly specific queries. \
 If results are insufficient or the selected skill cannot be loaded, search again with broader keywords.";
@@ -325,15 +325,27 @@ impl McpServer {
         })
     }
 
-    pub fn serve_stdio(&self, input: impl BufRead, mut output: impl Write) -> Result<()> {
-        for line in input.split(b'\n') {
-            let line = line?;
-            if line.iter().all(u8::is_ascii_whitespace) {
+    pub fn serve_stdio(&self, mut input: impl BufRead, mut output: impl Write) -> Result<()> {
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            // One byte over the limit is enough to tell that a message is too large.
+            if input.by_ref().take(MAX_MESSAGE_BYTES as u64 + 1).read_until(b'\n', &mut line)? == 0 {
+                break;
+            }
+            let oversized = line.len() > MAX_MESSAGE_BYTES && !line.ends_with(b"\n");
+            if oversized {
+                input.skip_until(b'\n')?;
+            } else if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            let response = match serde_json::from_slice::<Value>(&line) {
-                Ok(request) => self.handle_request(&request),
-                Err(error) => Some(rpc_error(Value::Null, -32700, format!("Parse error: {error}"))),
+            let response = if oversized {
+                Some(rpc_error(Value::Null, -32600, "Message too large".into()))
+            } else {
+                match serde_json::from_slice::<Value>(&line) {
+                    Ok(request) => self.handle_request(&request),
+                    Err(error) => Some(rpc_error(Value::Null, -32700, format!("Parse error: {error}"))),
+                }
             };
             if let Some(response) = response {
                 writeln!(output, "{response}")?;
@@ -348,8 +360,14 @@ fn is_loopback_origin(origin: &str) -> bool {
     let Some(rest) = origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")) else {
         return false;
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let authority = authority.rsplit('@').next().unwrap_or("");
+    is_loopback_authority(rest.split(['/', '?', '#']).next().unwrap_or(""))
+}
+
+/// `host[:port]` naming this machine; userinfo is never accepted.
+fn is_loopback_authority(authority: &str) -> bool {
+    if authority.contains('@') {
+        return false;
+    }
     let host = match authority.strip_prefix('[') {
         Some(inner) => inner.split(']').next().unwrap_or(""),
         None => authority.split(':').next().unwrap_or(""),
@@ -376,6 +394,7 @@ fn json_reply(status: u16, body: &Value) -> Reply {
 struct Http {
     server: Arc<McpServer>,
     endpoint: String,
+    loopback: bool,
     sessions: Mutex<BTreeSet<String>>,
 }
 
@@ -391,6 +410,10 @@ impl Http {
         };
         if value_of("Origin").is_some_and(|o| !o.is_empty() && !is_loopback_origin(&o)) {
             return json_reply(403, &json!({"error": "Forbidden Origin"}));
+        }
+        // DNS rebinding: a loopback listener only answers to loopback host names.
+        if self.loopback && value_of("Host").is_some_and(|h| !is_loopback_authority(&h)) {
+            return json_reply(403, &json!({"error": "Forbidden Host"}));
         }
         match request.method() {
             // Stateless on-demand server: no background SSE stream.
@@ -408,7 +431,7 @@ impl Http {
 
     fn post(&self, request: &mut tiny_http::Request) -> Reply {
         let length = request.body_length().unwrap_or(0);
-        if length == 0 || length > MAX_HTTP_BODY_BYTES {
+        if length == 0 || length > MAX_MESSAGE_BYTES {
             return json_reply(400, &json!({"error": "Invalid body size"}));
         }
         let mut raw = Vec::with_capacity(length);
@@ -449,7 +472,8 @@ impl Http {
 
 /// Serve every request on `listener`, one thread per request, until it is unblocked.
 pub fn serve_http(server: Arc<McpServer>, listener: Arc<tiny_http::Server>, endpoint: &str) {
-    let http = Arc::new(Http { server, endpoint: endpoint.to_string(), sessions: Mutex::default() });
+    let loopback = listener.server_addr().to_ip().is_some_and(|a| a.ip().is_loopback());
+    let http = Arc::new(Http { server, endpoint: endpoint.to_string(), loopback, sessions: Mutex::default() });
     for mut request in listener.incoming_requests() {
         let http = http.clone();
         std::thread::spawn(move || {

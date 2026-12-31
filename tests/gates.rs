@@ -231,3 +231,12 @@ fn install_and_uninstall_stay_inside_the_receipt() {
     assert_eq!(uninstall_skills(&dest, &strings(&["helper"])).unwrap(), ["helper"]);
     assert!(!dest.join("helper").exists() && dest.join("foreign").exists());
 }
+
+#[test]
+fn oversized_skill_file_is_refused() {
+    let tmp = tempdir().unwrap();
+    let dir = skill(tmp.path(), "huge", "Size limit fixture.", "Apache-2.0", "Body");
+    let file = std::fs::OpenOptions::new().write(true).open(dir.join("SKILL.md")).unwrap();
+    file.set_len(25 * 1024 * 1024 + 1).unwrap();
+    assert!(parse_skill_dir(&dir, "").is_err());
+}

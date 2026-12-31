@@ -605,7 +605,11 @@ impl IndexedSkills {
             // Preserve each expression's provider order; merge the lists round-robin.
             for part in &parts {
                 let url = format!("https://skills.sh/api/search?q={}&limit={pool}", quote(part, " ").replace(' ', "+"));
-                let store = self.store()?;
+                // Opening creates the schema, so concurrent first searches must take turns.
+                let store = {
+                    let _guard = self.lock();
+                    self.store()?
+                };
                 let mut net = self.network(&store, Duration::from_secs(3));
                 let hits = net.json(&url, JSON_LIMIT, false).and_then(|mut reply| match reply.remove("skills") {
                     Some(Value::Array(hits)) => Ok(hits),

@@ -115,6 +115,12 @@ fn streamable_http_and_origin_guard() {
     assert_eq!(status, 200);
     assert!(reply.contains("Mcp-Session-Id") && reply.contains("openskillmapper"));
     assert_eq!(http(&address, "POST", "/mcp", "Origin: https://evil.example\r\n", initialize).0, 403);
+    assert_eq!(http(&address, "POST", "/mcp", "Origin: http://evil.example@localhost\r\n", initialize).0, 403);
+    let mut rebound = TcpStream::connect(&address).unwrap();
+    write!(rebound, "GET /mcp HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n").unwrap();
+    let mut refused = String::new();
+    rebound.read_to_string(&mut refused).unwrap();
+    assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
     assert_eq!(http(&address, "GET", "/mcp", "", "").0, 405);
     assert_eq!(http(&address, "DELETE", "/mcp", "Mcp-Session-Id: x\r\n", "").0, 204);
     assert_eq!(http(&address, "POST", "/other", "", initialize).0, 404);
@@ -122,6 +128,20 @@ fn streamable_http_and_origin_guard() {
     assert_eq!(http(&address, "POST", "/mcp", "", r#"{"jsonrpc":"2.0","method":"notifications/x"}"#).0, 202);
     listener.unblock();
     worker.join().unwrap();
+}
+
+#[test]
+fn oversized_stdio_message_is_rejected_and_the_stream_continues() {
+    let tmp = tempdir().unwrap();
+    let server = server(tmp.path(), SkillCatalog::default(), McpOptions::default());
+    let input = format!("{}\n{}\n", "x".repeat(3 * 1024 * 1024), r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#);
+    let mut output = Vec::new();
+    server.serve_stdio(input.as_bytes(), &mut output).unwrap();
+    let text = String::from_utf8(output).unwrap();
+    let replies: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0]["error"]["code"], -32600);
+    assert_eq!(replies[1]["id"], 2);
 }
 
 #[test]

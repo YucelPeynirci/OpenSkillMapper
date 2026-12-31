@@ -1,11 +1,13 @@
 //! Parser for Agent Skills (`SKILL.md`) bundles.
 
+use crate::provenance::MAX_FILE_BYTES;
 use crate::util::{file_name, head_chars, posix, resolve, split_lines, walk};
 use crate::{Error, Result, RuntimeRequirements, SkillRecord};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -252,6 +254,15 @@ pub fn find_skill_file(skill_dir: &Path) -> Option<PathBuf> {
     SKILL_FILENAMES.iter().map(|name| skill_dir.join(name)).find(|p| p.is_file())
 }
 
+fn read_skill_file(path: &Path) -> Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    fs::File::open(path)?.take(MAX_FILE_BYTES + 1).read_to_end(&mut raw)?;
+    if raw.len() as u64 > MAX_FILE_BYTES {
+        return Err(Error::UnsafeTree(format!("Skill file is too large: {}", path.display())));
+    }
+    Ok(raw)
+}
+
 /// Parse a skill directory containing `SKILL.md` and optional supporting files.
 pub fn parse_skill_dir(skill_dir: &Path, source_prefix: &str) -> Result<SkillRecord> {
     let skill_dir = resolve(skill_dir);
@@ -260,7 +271,7 @@ pub fn parse_skill_dir(skill_dir: &Path, source_prefix: &str) -> Result<SkillRec
     if crate::util::is_symlink(&skill_file) {
         return Err(Error::UnsafeTree(format!("Skill file is a symlink: {}", skill_file.display())));
     }
-    let raw = String::from_utf8_lossy(&fs::read(&skill_file)?).replace("\r\n", "\n").replace('\r', "\n");
+    let raw = String::from_utf8_lossy(&read_skill_file(&skill_file)?).replace("\r\n", "\n").replace('\r', "\n");
     let (front, body) = parse_frontmatter(&raw);
     let meta = as_map(front.get("metadata"));
     let nested: Vec<&Map<String, Value>> = meta.values().filter_map(Value::as_object).collect();

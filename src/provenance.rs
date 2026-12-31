@@ -10,7 +10,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 const IGNORED_DIRS: [&str; 4] = [".git", ".venv", "__pycache__", "node_modules"];
-const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
 
 /// Read a regular file without following symlinks. Returns the content and mode bits.
 pub fn read_regular_file(path: &Path) -> Result<(Vec<u8>, u32)> {
