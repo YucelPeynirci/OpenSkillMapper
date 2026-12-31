@@ -1,0 +1,45 @@
+[package]
+name = "openskillmapper"
+version = "0.16.0"
+edition = "2021"
+rust-version = "1.80"
+license = "Apache-2.0"
+description = "Universal, local-first, MCP-first engine for verified Agent Skills search, security auditing, and on-demand loading."
+repository = "https://github.com/YucelPeynirci/OpenSkillMapper"
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "osm"
+path = "src/main.rs"
+
+# Keeps the long command name of earlier releases.
+[[bin]]
+name = "openskillmapper"
+path = "src/bin/openskillmapper.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+getrandom = "0.3"
+libc = "0.2"
+regex = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha1 = "0.10"
+sha2 = "0.10"
+tiny_http = "0.12"
+ureq = "3"
+
+[dev-dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde_json = "1"
+sha1 = "0.10"
+tempfile = "3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

@@ -1,14 +1,16 @@
 # OpenSkillMapper
 
-OpenSkillMapper is a small MCP service for finding Agent Skills and loading the exact `SKILL.md` files an agent selects. It uses the public skills.sh index for discovery and verifies each selected public GitHub package at an immutable commit before serving it. No model calls, background service, or required third-party Python dependencies.
+OpenSkillMapper is a small MCP service for finding Agent Skills and loading the exact `SKILL.md` files an agent selects. It uses the public skills.sh index for discovery and verifies each selected public GitHub package at an immutable commit before serving it. The core is a single native Rust binary: no model calls, background service or runtime dependencies.
 
 ## Quickstart
 
-Requires Python 3.10+. Install a tested, pinned wheel in an isolated environment:
+Runs on macOS and Linux. Install a tested, pinned wheel (it carries the `osm` binary and the Python wrapper) in an isolated environment:
 
 ```sh
-uv tool install /path/to/openskillmapper-0.15.1-py3-none-any.whl
+uv tool install /path/to/openskillmapper-0.16.0-<platform>.whl
 ```
+
+Or build from source with Rust 1.80+: `cargo install --locked --path .`
 
 Use standard MCP `stdio` or optional Streamable HTTP (loopback by default):
 
@@ -71,6 +73,8 @@ metadata = mapper.search(catalog, "Playwright, browser testing", limit=5)
 pack = mapper.load(catalog, ["openai/skills/playwright"])
 ```
 
+The Python API runs the bundled binary, so CLI, MCP and Python share one core. Rust programs can use the `openskillmapper` library crate directly.
+
 Explicit `sync`, `check-updates` and `update` commands continue to manage the local catalog and source pins. See [`examples/trusted-sources.json`](examples/trusted-sources.json).
 
 ### Trust and cache
@@ -79,14 +83,14 @@ On a cache miss, the loader checks that GitHub confirms the requested repository
 
 `--cache-dir` stores bounded search metadata and a verified-package LFU cache (default 128 packages / 64 MiB; `--cache-max-skills` / `--cache-max-bytes`). Eviction uses lowest successful load count, then oldest use; metadata and usage history survive eviction. The loader rejects over-limit packages instead of silently dropping supporting files (16 files, 768 KiB total, 256 KiB per file). For a root `SKILL.md` it inspects the standard package directories (`references`, `templates`, `scripts`, `assets`) and license evidence, not unrelated repository files. Keep the cache and source manifest writable only by the server account.
 
-**Upgrading to 0.12:** Remove `--sources-config` from `osm load` and `sources_config` from `IndexedSkills(...)`. For `osm mcp`, keep the flag only if you use explicit `refresh_skills`; it no longer restricts remote loads. Use `--offline` to disable new public lookups. Existing verified `indexed-v1` packages remain at their recorded commits while cached. Use a fresh `--cache-dir` to resolve current commits immediately. Keep the previous verified wheel and its checksum for rollback.
+**Upgrading to 0.16:** The core moved from Python to Rust. MCP tools, CLI commands, catalog databases, lockfiles and the `indexed-v1` cache are unchanged, so existing files keep working. The Python API now offers only `SkillCatalog.load_sqlite`, `IndexedSkills.search` and `IndexedSkills.load`; the former internal modules are gone. Frontmatter uses the built-in YAML subset parser (the optional PyYAML path was removed), and Windows is not supported. Keep the previous verified wheel and its checksum for rollback.
 
 ## Development and evidence
 
 ```sh
-pip install -e '.[dev]'
-pytest -q
+cargo test --locked
 uv build --wheel
+OSM_BINARY=target/debug/osm uv run --no-project --with pytest pytest -q benchmarks
 python benchmarks/indexed_mcp.py --cli /path/to/isolated/osm
 ```
 

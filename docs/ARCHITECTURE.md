@@ -1,6 +1,6 @@
 # Architecture
 
-OpenSkillMapper shares a standard-library core between its MCP `stdio` / Streamable HTTP server, CLI, and Python API. Search ranks metadata without task analysis, skill selection, composition, or model calls.
+OpenSkillMapper shares one Rust core between its MCP `stdio` / Streamable HTTP server, CLI, and Python API. Search ranks metadata without task analysis, skill selection, composition, or model calls.
 
 ## Search path
 
@@ -26,10 +26,12 @@ Deterministic rejections are keyed by canonical skill ID, license policy and pin
 
 ## Modules and persistence
 
-- `discovery.py`: provider adapter, SQLite HTTP metadata / LFU cache, pinned package retrieval.
-- `catalog.py`: local SQLite catalog, trust gates for explicit ingestion, verified content reads, batch result assembly.
-- `sources.py`: explicit source synchronization and pin management, lockfile verification and staged updates.
-- `license_gate.py`, `security_gate.py`, `provenance.py`: shared deterministic checks; `parser.py` handles Agent Skills frontmatter and `installer.py` manages separately installed skills.
-- `mcp_server.py` and `cli.py`: thin protocol and command adapters.
+- `discovery.rs`, `store.rs`, `net.rs`: provider adapter and pinned package retrieval, SQLite metadata / LFU cache, bounded HTTP.
+- `catalog.rs`: local SQLite catalog, trust gates for explicit ingestion, verified content reads, batch result assembly.
+- `sources.rs`: explicit source synchronization and pin management, lockfile verification and staged updates.
+- `license.rs`, `security.rs`, `provenance.rs`: shared deterministic checks; `parser.rs` handles Agent Skills frontmatter and `installer.rs` manages separately installed skills.
+- `mcp.rs` and `cli.rs`: thin protocol and command adapters.
 
 The index and package cache live under `indexed-v1` inside `--cache-dir`; neither rewrites the local ingested catalog or source manifest. Package and metadata caches are local, with no background maintenance or telemetry. Use [`SECURITY.md`](../SECURITY.md) for the trust assumptions and limitations.
+
+`python/openskillmapper` is a thin wrapper that runs the bundled binary; it holds no logic of its own.
