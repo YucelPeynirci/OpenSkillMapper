@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 # Import benchmark modules cleanly
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -81,9 +85,9 @@ def test_ab_task_evaluator_distinguishes_generic_vs_themed_3p(tmp_path: Path) ->
 
 
 def test_mcp_metrics_proxy_records_rpc_overhead(tmp_path: Path) -> None:
-    from openskillmapper.catalog import SkillCatalog
-    from openskillmapper.models import TrustTier, TrustedSource
-
+    osm = os.environ.get("OSM_BINARY") or shutil.which("osm")
+    if not osm:
+        pytest.skip("set OSM_BINARY to the built osm executable")
     skills_dir = tmp_path / "skills"
     sdir = skills_dir / "demo-skill"
     sdir.mkdir(parents=True)
@@ -92,11 +96,7 @@ def test_mcp_metrics_proxy_records_rpc_overhead(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     db_path = tmp_path / "cat.db"
-    cat = SkillCatalog()
-    cat.ingest_source(
-        TrustedSource(source_id="local", kind="local_dir", location=str(skills_dir), trust_tier=TrustTier.VERIFIED_LOCAL)
-    )
-    cat.save_sqlite(db_path)
+    subprocess.run([osm, "ingest", "--source", str(skills_dir), "--db", str(db_path)], check=True, capture_output=True)
 
     log_path = tmp_path / "mcp.jsonl"
     proxy = BENCH_DIR / "mcp_metrics_proxy.py"
@@ -107,7 +107,7 @@ def test_mcp_metrics_proxy_records_rpc_overhead(tmp_path: Path) -> None:
     ]
     stdin_data = "\n".join(json.dumps(r) for r in reqs) + "\n"
     proc = subprocess.run(
-        [sys.executable, str(proxy), "--log", str(log_path), "--", sys.executable, "-m", "openskillmapper.cli", "mcp", "--db", str(db_path)],
+        [sys.executable, str(proxy), "--log", str(log_path), "--", osm, "mcp", "--db", str(db_path)],
         input=stdin_data,
         capture_output=True,
         text=True,
