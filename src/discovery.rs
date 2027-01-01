@@ -14,9 +14,11 @@ use serde_json::{json, Map, Value};
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::ffi::CString;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 const DEFAULT_CACHE_MAX_SKILLS: u64 = 128;
@@ -418,6 +420,7 @@ fn rejection_reason(code: &str) -> &'static str {
         "rate_limited" => "The upstream service rate-limited the request.",
         "rate_limited_cooldown" => "The upstream service is in a rate-limit cooldown.",
         "not_found" => "The pinned upstream object could not be found.",
+        "insufficient_disk_space" => "The server does not have enough free disk space to fetch new packages.",
         _ => "The upstream request or pinned package verification failed.",
     }
 }
@@ -537,6 +540,19 @@ pub struct IndexedSkills {
     cache_max_bytes: u64,
     transport: Arc<dyn Transport>,
     lock: Mutex<()>,
+    guard: RemoteGuard,
+    slot: Mutex<()>,
+}
+
+/// Abuse limits for upstream work on a shared server; the default adds none.
+#[derive(Default)]
+pub struct RemoteGuard {
+    /// Total upstream time for one load request.
+    pub time_budget: Option<Duration>,
+    /// Refuse new downloads when the cache filesystem has less free space.
+    pub min_free_disk: u64,
+    /// Allow one remote load at a time; others are told `load_busy`.
+    pub single_slot: bool,
 }
 
 impl IndexedSkills {
@@ -548,6 +564,8 @@ impl IndexedSkills {
             cache_max_bytes: DEFAULT_CACHE_MAX_BYTES,
             transport: Arc::new(HttpTransport::default()),
             lock: Mutex::new(()),
+            guard: RemoteGuard::default(),
+            slot: Mutex::new(()),
         }
     }
 
@@ -569,6 +587,27 @@ impl IndexedSkills {
     pub fn transport(mut self, transport: Arc<dyn Transport>) -> Self {
         self.transport = transport;
         self
+    }
+
+    pub fn guard(mut self, guard: RemoteGuard) -> Self {
+        self.guard = guard;
+        self
+    }
+
+    /// Take the remote load slot, or fail at once when another request holds it.
+    fn try_slot(&self) -> Result<MutexGuard<'_, ()>> {
+        match self.slot.try_lock() {
+            Ok(guard) => Ok(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => {
+                Err(Error::load("load_busy", "Another remote load is in progress; retry shortly."))
+            }
+        }
+    }
+
+    fn disk_is_low(&self) -> bool {
+        // An unreadable filesystem counts as full.
+        self.guard.min_free_disk > 0 && free_bytes(&self.root).is_none_or(|free| free < self.guard.min_free_disk)
     }
 
     pub fn is_offline(&self) -> bool {
@@ -689,12 +728,18 @@ impl IndexedSkills {
             apply_cached_metadata(&store, key, item)?;
         }
         if !self.offline && !store.is_rate_limited("github") {
+            // Automatic verification downloads a package, so it obeys the same limits as a load.
+            let slot = self.guard.single_slot.then(|| self.try_slot());
+            let may_fetch = !matches!(slot, Some(Err(_))) && !self.disk_is_low();
             let probes: BTreeSet<String> = ranked(&results, &parts, &provider_rank)
                 .into_iter()
                 .filter(|k| provider_rank.contains_key(k))
                 .take(ENRICH_LIMIT)
                 .collect();
-            self.auto_verify(&store, catalog, &mut results, &mut verified, &recent, &provider_rank, &probes, &mut usage)?;
+            if may_fetch {
+                self.auto_verify(&store, catalog, &mut results, &mut verified, &recent, &provider_rank, &probes, &mut usage)?;
+            }
+            drop(slot);
             if !store.is_rate_limited("github") {
                 let order = ranked(&results, &parts, &provider_rank);
                 self.enrich(&store, &results, &order, &incomplete, &mut usage)?;
@@ -1032,6 +1077,9 @@ impl IndexedSkills {
         if self.offline {
             return Err(Error::discovery("offline_cache_miss"));
         }
+        if self.disk_is_low() {
+            return Err(Error::discovery("insufficient_disk_space"));
+        }
         let repository = match repository {
             Some(repository) => repository,
             None => {
@@ -1212,8 +1260,13 @@ impl IndexedSkills {
             .filter_map(|sid| provider_id(sid))
             .map(|(repo, slug)| format!("{repo}/{slug}"))
             .collect();
+        let deadline = self.guard.time_budget.map(|budget| Instant::now() + budget);
+        let mut slot = None;
         let mut remote = |sid: &str, budget: Option<u64>| {
-            self.with_remote(catalog, sid, &protected, |skill, store| {
+            if self.guard.single_slot && slot.is_none() {
+                slot = Some(self.try_slot()?);
+            }
+            self.with_remote(catalog, sid, &protected, deadline, |skill, store| {
                 let mut entry = read_skill_entry(skill)?;
                 let tokens = entry.get("token_estimate").and_then(Value::as_u64).unwrap_or(0);
                 if budget.is_none_or(|b| tokens <= b) {
@@ -1247,11 +1300,15 @@ impl IndexedSkills {
     pub fn load_file(&self, catalog: &SkillCatalog, sid: &str, path: &str, offset: usize, max_chars: usize) -> Result<Item> {
         match catalog.get_skill(sid) {
             Ok(skill) => read_skill_file(skill, path, offset, max_chars),
-            Err(Error::NotFound(_)) => self.with_remote(catalog, sid, &BTreeSet::new(), |skill, _| {
-                let mut entry = read_skill_file(skill, path, offset, max_chars)?;
-                entry.insert("skill_id".into(), sid.into());
-                Ok(entry)
-            }),
+            Err(Error::NotFound(_)) => {
+                let _slot = self.guard.single_slot.then(|| self.try_slot()).transpose()?;
+                let deadline = self.guard.time_budget.map(|budget| Instant::now() + budget);
+                self.with_remote(catalog, sid, &BTreeSet::new(), deadline, |skill, _| {
+                    let mut entry = read_skill_file(skill, path, offset, max_chars)?;
+                    entry.insert("skill_id".into(), sid.into());
+                    Ok(entry)
+                })
+            }
             Err(other) => Err(other),
         }
     }
@@ -1261,6 +1318,7 @@ impl IndexedSkills {
         catalog: &SkillCatalog,
         sid: &str,
         protected: &BTreeSet<String>,
+        deadline: Option<Instant>,
         read: impl FnOnce(&SkillRecord, &Store) -> Result<T>,
     ) -> Result<T> {
         let (repo, slug) = provider_id(sid)
@@ -1268,7 +1326,8 @@ impl IndexedSkills {
         let _guard = self.lock();
         let result = self.store().and_then(|store| {
             let request = Fetch { store: &store, catalog, repo: &repo, slug, protected, installs: None };
-            let mut net = self.network(&store, DEADLINE);
+            let budget = deadline.map_or(DEADLINE, |end| end.saturating_duration_since(Instant::now()).min(DEADLINE));
+            let mut net = self.network(&store, budget);
             let skill = self.read_or_fetch(&request, &mut net, None)?;
             read(&skill, &store)
         });
@@ -1279,6 +1338,20 @@ impl IndexedSkills {
             _ => Error::load("package_read_failed", "Could not read or validate the source package or local cache."),
         })
     }
+}
+
+fn free_bytes(path: &Path) -> Option<u64> {
+    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` is NUL-terminated and `stats` is only read after statvfs succeeds.
+    let stats = unsafe {
+        if libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stats.assume_init()
+    };
+    #[allow(clippy::unnecessary_cast)] // The field widths differ between platforms.
+    Some((stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64))
 }
 
 fn write_private(path: &Path, data: &[u8]) -> Result<()> {

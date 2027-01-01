@@ -17,7 +17,7 @@ mod store;
 mod util;
 
 pub use catalog::SkillCatalog;
-pub use discovery::IndexedSkills;
+pub use discovery::{IndexedSkills, RemoteGuard};
 pub use error::{Error, Result};
 pub use models::*;
 
