@@ -214,6 +214,15 @@ impl Lab {
         Server { mcp: McpServer::new(SkillCatalog::default(), indexed, cache, McpOptions::default()), root }
     }
 
+    /// A server with remote load limits, as the public mode sets them.
+    pub fn guarded(&self, guard: openskillmapper::RemoteGuard) -> Server {
+        let cache = self.dir.path().join("cache");
+        let indexed = IndexedSkills::new(&cache).guard(guard).transport(Arc::new(Fake(self.state.clone())));
+        let root = indexed.root().to_path_buf();
+        let options = McpOptions { public: true, ..McpOptions::default() };
+        Server { mcp: McpServer::new(SkillCatalog::default(), indexed, cache, options), root }
+    }
+
     pub fn server(&self) -> Server {
         self.build(false, None, None)
     }

@@ -3,17 +3,18 @@
 use crate::catalog::{SkillCatalog, DEFAULT_SEARCH_LIMIT};
 use crate::installer::uninstall_skills;
 use crate::license::evaluate_license;
-use crate::mcp::{bind_http, serve_http, McpOptions, McpServer};
+use crate::mcp::{bind_http, serve_http_with, HttpOptions, McpOptions, McpServer};
 use crate::parser::parse_skill_dir;
 use crate::security::audit_skill;
 use crate::sources::*;
 use crate::util::{file_name, resolve};
-use crate::{IndexedSkills, LicensePolicy, Result, TrustedSource};
+use crate::{Error, IndexedSkills, LicensePolicy, RemoteGuard, Result, TrustedSource};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 const DB_PATH: &str = ".openskillmapper/catalog.db";
 const LOCK_PATH: &str = ".openskillmapper/openskillmapper.lock.json";
@@ -74,6 +75,35 @@ impl Remote {
             .offline(self.offline)
             .capacity(self.cache_max_skills, self.cache_max_bytes)
     }
+}
+
+/// Settings for serving HTTP to others, typically behind a reverse proxy.
+#[derive(Args)]
+struct Exposure {
+    /// Read-only public service: search and load tools only, with protective limits (HTTP only).
+    #[arg(long, visible_alias = "read-only-public", conflicts_with_all = ["sources_config", "lockfile", "allow_dir"])]
+    public: bool,
+    /// Accepted Host header, exactly as the proxy sends it (repeatable; default: loopback names).
+    #[arg(long)]
+    allow_host: Vec<String>,
+    /// Accepted Origin header (repeatable; default: loopback origins).
+    #[arg(long)]
+    allow_origin: Vec<String>,
+    /// Token ceiling for one load [public default: 8000].
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    max_token_budget: Option<u64>,
+    /// Upstream time limit for one load request [public default: 20].
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=3600))]
+    remote_time_budget_secs: Option<u64>,
+    /// Free space the cache filesystem must keep before downloads [public default: 1 GiB].
+    #[arg(long)]
+    min_free_disk_bytes: Option<u64>,
+    /// HTTP requests handled at once before answering 503 [public default: 8].
+    #[arg(long)]
+    max_concurrent_requests: Option<usize>,
+    /// Largest HTTP response before answering 413 [public default: 262144].
+    #[arg(long)]
+    max_response_bytes: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
@@ -237,6 +267,8 @@ enum Command {
         /// Directory the audit_skill tool may read (repeatable).
         #[arg(long)]
         allow_dir: Vec<PathBuf>,
+        #[command(flatten)]
+        exposure: Exposure,
     },
     /// Remove skills previously installed by OpenSkillMapper.
     Uninstall {
@@ -551,17 +583,39 @@ fn execute(command: Command) -> Result<i32> {
             }
         }
         Command::Mcp {
-            db, transport, http_host, http_port, http_path, sources_config, lockfile, remote, allow_dir,
+            db, transport, http_host, http_port, http_path, sources_config, lockfile, remote, allow_dir, exposure,
         } => {
+            let public = exposure.public;
+            if public && transport != Transport::Http {
+                return Err(Error::value("--public requires --transport http"));
+            }
+            let guard = RemoteGuard {
+                time_budget: exposure.remote_time_budget_secs.or(public.then_some(20)).map(Duration::from_secs),
+                min_free_disk: exposure.min_free_disk_bytes.unwrap_or(if public { 1 << 30 } else { 0 }),
+                single_slot: public,
+            };
             let catalog = SkillCatalog::load_sqlite(&db)?;
             let server = McpServer::new(
                 catalog,
-                remote.indexed()?,
+                remote.indexed()?.guard(guard),
                 remote.cache_dir.clone(),
-                McpOptions { allowed_roots: allow_dir, sources_config, db_path: Some(db), lock_path: lockfile },
+                McpOptions {
+                    allowed_roots: allow_dir,
+                    sources_config,
+                    db_path: Some(db),
+                    lock_path: lockfile,
+                    public,
+                    max_token_budget: exposure.max_token_budget.or(public.then_some(8000)),
+                },
             );
             if transport == Transport::Http {
-                serve_http(Arc::new(server), bind_http(&http_host, http_port)?, &http_path);
+                let options = HttpOptions {
+                    allowed_hosts: exposure.allow_host,
+                    allowed_origins: exposure.allow_origin,
+                    max_concurrent: exposure.max_concurrent_requests.or(public.then_some(8)),
+                    max_response_bytes: exposure.max_response_bytes.or(public.then_some(256 * 1024)),
+                };
+                serve_http_with(Arc::new(server), bind_http(&http_host, http_port)?, &http_path, options);
             } else {
                 server.serve_stdio(std::io::stdin().lock(), std::io::stdout().lock())?;
             }

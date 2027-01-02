@@ -7,7 +7,7 @@ OpenSkillMapper is a small MCP service for finding Agent Skills and loading the 
 Runs on macOS and Linux. Install a tested, pinned wheel (it carries the `osm` binary and the Python wrapper) in an isolated environment:
 
 ```sh
-uv tool install /path/to/openskillmapper-0.16.0-<platform>.whl
+uv tool install /path/to/openskillmapper-0.17.0-<platform>.whl
 ```
 
 Or build from source with Rust 1.80+: `cargo install --locked --path .`
@@ -31,6 +31,18 @@ The HTTP endpoint defaults to `http://127.0.0.1:8765/mcp`. For common JSON-based
   }
 }
 ```
+
+### Public read-only service
+
+Put a TLS reverse proxy in front of a loopback listener and name exactly what it forwards:
+
+```sh
+osm mcp --transport http --public --db /path/to/catalog.db --cache-dir /path/to/cache \
+  --http-port 8765 --http-path /mcp \
+  --allow-host example.org --allow-origin https://example.org
+```
+
+`--public` serves only `search_skills`, `load_skills` and `load_skill_file` (plus read-only catalog resources), accepts only `POST` with `Content-Type: application/json` and no JSON-RPC batches, and keeps no sessions. Defaults, each overridable: `--max-token-budget 8000`, `--remote-time-budget-secs 20`, `--min-free-disk-bytes 1073741824`, `--max-concurrent-requests 8`, `--max-response-bytes 262144`; request bodies are limited to 16 KiB and one remote load runs at a time (`load_busy`). `--allow-host` must match the `Host` header the proxy sends. The server adds no CORS headers and does not rate-limit or time out slow clients: do that in the proxy.
 
 ### MCP tools
 

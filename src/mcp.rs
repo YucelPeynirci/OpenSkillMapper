@@ -11,10 +11,12 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 const SUPPORTED_PROTOCOL_VERSIONS: [&str; 2] = ["2025-03-26", "2024-11-05"];
 const MAX_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
+const PUBLIC_BODY_BYTES: usize = 16 * 1024;
 const SEARCH_GUIDANCE: &str = "Use public search expressions, preferably 1–3 words each. Separate independent \
 capabilities with commas (e.g. game-design, playwright, neural-network). Avoid long or overly specific queries. \
 If results are insufficient or the selected skill cannot be loaded, search again with broader keywords.";
@@ -27,6 +29,8 @@ pub struct McpServer {
     sources_config: Option<PathBuf>,
     db_path: Option<PathBuf>,
     lock_path: Option<PathBuf>,
+    public: bool,
+    max_token_budget: Option<u64>,
     refresh: Mutex<()>,
 }
 
@@ -36,6 +40,19 @@ pub struct McpOptions {
     pub sources_config: Option<PathBuf>,
     pub db_path: Option<PathBuf>,
     pub lock_path: Option<PathBuf>,
+    /// Expose only search and verified loading; ignores the management and audit settings.
+    pub public: bool,
+    /// Upper bound on the tokens one load returns, applied even when the client omits a budget.
+    pub max_token_budget: Option<u64>,
+}
+
+/// HTTP transport limits. Empty allowlists keep the loopback-only defaults.
+#[derive(Default)]
+pub struct HttpOptions {
+    pub allowed_hosts: Vec<String>,
+    pub allowed_origins: Vec<String>,
+    pub max_concurrent: Option<usize>,
+    pub max_response_bytes: Option<usize>,
 }
 
 fn int_argument(arguments: &Map<String, Value>, key: &str, default: i64) -> Result<usize> {
@@ -77,10 +94,12 @@ impl McpServer {
             catalog: RwLock::new(Arc::new(catalog)),
             indexed,
             cache_dir: resolve(cache_dir),
-            allowed_roots: options.allowed_roots.iter().map(resolve).collect(),
-            sources_config: options.sources_config.map(resolve),
+            allowed_roots: options.allowed_roots.iter().filter(|_| !options.public).map(resolve).collect(),
+            sources_config: options.sources_config.filter(|_| !options.public).map(resolve),
             db_path: options.db_path.map(resolve),
             lock_path: options.lock_path.map(resolve),
+            public: options.public,
+            max_token_budget: options.max_token_budget,
             refresh: Mutex::new(()),
         }
     }
@@ -204,14 +223,36 @@ impl McpServer {
             .ok_or_else(|| Error::value(format!("Unsupported resource URI: {uri}")))?;
         let catalog = self.catalog();
         let (mime, mut entry) = match rest.split_once('/') {
-            Some((skill, path)) => ("text/plain", catalog.load_skill_file(skill, path, 0, None)?),
+            Some((skill, path)) => ("text/plain", catalog.load_skill_file(skill, path, 0, self.max_file_chars())?),
             None => ("text/markdown", crate::catalog::read_skill_entry(catalog.get_skill(rest)?)?),
         };
+        let tokens = entry.get("token_estimate").and_then(Value::as_u64).unwrap_or(0);
+        if mime == "text/markdown" && self.max_token_budget.is_some_and(|max| tokens > max) {
+            return Err(Error::value("The skill exceeds the server's token budget."));
+        }
         let text = entry.remove("content").unwrap_or_else(|| "".into());
         Ok(json!({"contents": [{"uri": uri, "mimeType": mime, "text": text}]}))
     }
 
+    /// About four characters per token.
+    fn max_file_chars(&self) -> Option<usize> {
+        self.max_token_budget.map(|max| usize::try_from(max.saturating_mul(4)).unwrap_or(usize::MAX).max(200))
+    }
+
+    /// Filesystem and database errors can name server paths; public clients do not see them.
+    fn client_message(&self, error: &Error) -> String {
+        match error {
+            Error::Io(_) | Error::Sqlite(_) | Error::UnsafeTree(_) | Error::Install(_) if self.public => {
+                "The server could not complete the request.".to_string()
+            }
+            other => other.to_string(),
+        }
+    }
+
     pub fn call_tool(&self, name: &str, arguments: &Map<String, Value>) -> Result<Value> {
+        if self.public && !matches!(name, "search_skills" | "load_skills" | "load_skill_file") {
+            return Err(Error::value(format!("Unknown tool: {name}")));
+        }
         match name {
             "search_skills" => {
                 let query = arguments.get("query").and_then(Value::as_str).ok_or_else(|| {
@@ -237,11 +278,18 @@ impl McpServer {
                             .ok_or_else(|| Error::value("token_budget must be a positive integer"))?,
                     ),
                 };
+                let budget = match self.max_token_budget {
+                    Some(max) => Some(budget.map_or(max, |b| b.min(max))),
+                    None => budget,
+                };
                 self.indexed.load(&self.catalog(), &ids, budget)
             }
             "load_skill_file" => {
                 let offset = int_argument(arguments, "offset", 0)?;
-                let max_chars = int_argument(arguments, "max_chars", 24_000)?;
+                let mut max_chars = int_argument(arguments, "max_chars", 24_000)?;
+                if let Some(limit) = self.max_file_chars() {
+                    max_chars = max_chars.min(limit);
+                }
                 let entry = self.indexed.load_file(
                     &self.catalog(),
                     text_argument(arguments, "skill_id"),
@@ -311,7 +359,7 @@ impl McpServer {
                 let arguments = params.get("arguments").and_then(Value::as_object).cloned().unwrap_or_default();
                 let (payload, failed) = match self.call_tool(text_argument(&params, "name"), &arguments) {
                     Ok(payload) => (payload, false),
-                    Err(error) => (Value::Object(object(json!({"error": error.to_string()}))), true),
+                    Err(error) => (Value::Object(object(json!({"error": self.client_message(&error)}))), true),
                 };
                 Ok(json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": failed}))
             }
@@ -321,7 +369,7 @@ impl McpServer {
         };
         Some(match result {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-            Err(error) => rpc_error(id, -32000, error.to_string()),
+            Err(error) => rpc_error(id, -32000, self.client_message(&error)),
         })
     }
 
@@ -395,6 +443,8 @@ struct Http {
     server: Arc<McpServer>,
     endpoint: String,
     loopback: bool,
+    options: HttpOptions,
+    active: AtomicUsize,
     sessions: Mutex<BTreeSet<String>>,
 }
 
@@ -405,33 +455,59 @@ impl Http {
         if path != self.endpoint {
             return empty(404);
         }
-        let value_of = |name: &'static str| {
-            request.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string())
-        };
-        if value_of("Origin").is_some_and(|o| !o.is_empty() && !is_loopback_origin(&o)) {
+        if !header_values(request, "Origin").all(|o| o.is_empty() || self.origin_allowed(o)) {
             return json_reply(403, &json!({"error": "Forbidden Origin"}));
         }
-        // DNS rebinding: a loopback listener only answers to loopback host names.
-        if self.loopback && value_of("Host").is_some_and(|h| !is_loopback_authority(&h)) {
+        if !self.host_allowed(request) {
             return json_reply(403, &json!({"error": "Forbidden Host"}));
         }
         match request.method() {
+            Method::Post => self.post(request),
+            _ if self.server.public => empty(405).with_header(header("Allow", "POST")),
             // Stateless on-demand server: no background SSE stream.
             Method::Get => empty(405).with_header(header("Allow", "POST, DELETE")),
             Method::Delete => {
-                if let Some(id) = value_of("Mcp-Session-Id") {
-                    self.sessions.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+                if let Some(id) = header_values(request, "Mcp-Session-Id").next() {
+                    self.sessions.lock().unwrap_or_else(PoisonError::into_inner).remove(id);
                 }
                 empty(204)
             }
-            Method::Post => self.post(request),
             _ => empty(501),
         }
     }
 
+    fn origin_allowed(&self, origin: &str) -> bool {
+        match self.options.allowed_origins.as_slice() {
+            [] => is_loopback_origin(origin),
+            allowed => allowed.iter().any(|a| a.eq_ignore_ascii_case(origin)),
+        }
+    }
+
+    fn host_allowed(&self, request: &tiny_http::Request) -> bool {
+        let allowed = &self.options.allowed_hosts;
+        let mut hosts = header_values(request, "Host").peekable();
+        if allowed.is_empty() {
+            // DNS rebinding: a loopback listener only answers to loopback host names.
+            return !self.loopback || hosts.all(is_loopback_authority);
+        }
+        hosts.peek().is_some() && hosts.all(|host| allowed.iter().any(|a| a.eq_ignore_ascii_case(host)))
+    }
+
     fn post(&self, request: &mut tiny_http::Request) -> Reply {
+        let public = self.server.public;
+        let invalid = || json_reply(400, &json!({"error": "Invalid or out-of-bounds MCP request"}));
+        if public {
+            let media = header_values(request, "Content-Type").next().and_then(|v| v.split(';').next());
+            if !media.is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json")) {
+                return invalid();
+            }
+        }
+        let limit = if public { PUBLIC_BODY_BYTES } else { MAX_MESSAGE_BYTES };
         let length = request.body_length().unwrap_or(0);
-        if length == 0 || length > MAX_MESSAGE_BYTES {
+        if public && length > limit {
+            return json_reply(413, &json!({"error": "Request too large"}));
+        }
+        if length == 0 || length > limit {
             return json_reply(400, &json!({"error": "Invalid body size"}));
         }
         let mut raw = Vec::with_capacity(length);
@@ -443,6 +519,8 @@ impl Http {
             Err(error) => return json_reply(400, &rpc_error(Value::Null, -32700, format!("Parse error: {error}"))),
         };
         match &payload {
+            // A batch would multiply the work behind one rate-limited request.
+            Value::Array(_) if public => invalid(),
             Value::Array(items) => {
                 let replies: Vec<Value> =
                     items.iter().filter(|i| i.is_object()).filter_map(|i| self.server.handle_request(i)).collect();
@@ -457,7 +535,8 @@ impl Http {
                 let initialized = object.get("method").and_then(Value::as_str) == Some("initialize")
                     && response.get("result").is_some();
                 let reply = json_reply(200, &response);
-                if !initialized {
+                // A public server keeps no per-client state.
+                if !initialized || public {
                     return reply;
                 }
                 let id = random_hex(16);
@@ -470,14 +549,61 @@ impl Http {
     }
 }
 
+fn header_values<'a>(request: &'a tiny_http::Request, name: &'static str) -> impl Iterator<Item = &'a str> {
+    request.headers().iter().filter(move |h| h.field.equiv(name)).map(|h| h.value.as_str())
+}
+
+/// One request being handled; releases its place even if the handler panics.
+struct Active(Arc<Http>);
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        self.0.active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Http {
+    fn handle(&self, request: &mut tiny_http::Request, busy: bool) -> Reply {
+        let mut reply = if busy {
+            json_reply(503, &json!({"error": "Server busy"}))
+        } else {
+            self.reply(request)
+        };
+        if self.options.max_response_bytes.is_some_and(|max| reply.data_length().is_some_and(|n| n > max)) {
+            reply = json_reply(413, &json!({"error": "Response too large"}));
+        }
+        if self.server.public {
+            reply = reply
+                .with_header(header("Cache-Control", "no-store"))
+                .with_header(header("X-Content-Type-Options", "nosniff"));
+        }
+        reply
+    }
+}
+
 /// Serve every request on `listener`, one thread per request, until it is unblocked.
 pub fn serve_http(server: Arc<McpServer>, listener: Arc<tiny_http::Server>, endpoint: &str) {
+    serve_http_with(server, listener, endpoint, HttpOptions::default());
+}
+
+/// [`serve_http`] with allowlists and limits, for a server behind a reverse proxy.
+pub fn serve_http_with(server: Arc<McpServer>, listener: Arc<tiny_http::Server>, endpoint: &str, options: HttpOptions) {
     let loopback = listener.server_addr().to_ip().is_some_and(|a| a.ip().is_loopback());
-    let http = Arc::new(Http { server, endpoint: endpoint.to_string(), loopback, sessions: Mutex::default() });
+    let http = Arc::new(Http {
+        server,
+        endpoint: endpoint.to_string(),
+        loopback,
+        options,
+        active: AtomicUsize::new(0),
+        sessions: Mutex::default(),
+    });
     for mut request in listener.incoming_requests() {
-        let http = http.clone();
+        let running = http.active.fetch_add(1, Ordering::SeqCst);
+        let active = Active(http.clone());
+        let busy = http.options.max_concurrent.is_some_and(|max| running >= max);
         std::thread::spawn(move || {
-            let reply = http.reply(&mut request);
+            let reply = active.0.handle(&mut request, busy);
+            drop(active);
             let _ = request.respond(reply);
         });
     }
